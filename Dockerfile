@@ -10,7 +10,7 @@ ARG TARGETARCH
 ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -buildvcs=false -trimpath -ldflags="-s -w -X main.version=$VERSION" -o /out/snapnotify .
 
-FROM alpine:3.23
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates && mkdir -p /config/sounds && chown -R 65532:65532 /config
 COPY --from=build /out/snapnotify /usr/local/bin/snapnotify
 USER 65532:65532
