@@ -1,5 +1,12 @@
 # Changelog
 
+## R4 (unreleased)
+
+- Add optional per-notification volume and queue expiration to HTTP and MQTT triggers, preserving plain sound IDs and the runtime global volume.
+- Publish retained MQTT availability with a Last Will, plus best-effort JSON lifecycle events.
+- Add HTTP and Web UI controls to cancel active playback and clear waiting notifications. Restore playback state and continue the queue after cancellation.
+- Add targeted cancellation using a job ID, cancelled/expired history states, and regression tests for options, batching, cancellation, expiration and MQTT.
+
 ## R3 (unreleased)
 
 - Decode local audio directly from the bounded source file, without staging encoded copies.

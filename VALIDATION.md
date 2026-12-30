@@ -1,3 +1,19 @@
+# Validation of R4
+
+Baseline: R3. Tested locally on Linux amd64 with Go 1.27.5.
+
+- Formatting, `go vet ./...`, `go test -race -count=1 -cover ./...`: passed (63 top-level tests, 82.2% statement coverage).
+- Regression tests cover per-job volume including zero, restoration and subsequent queue playback after cancellation, cancellation during stream switching, expiration before and during session startup, and HTTP option validation and queue clearing.
+- MQTT protocol peer tests cover subscriptions, retained availability and Last Will configuration, graceful offline publication, live plain and JSON triggers, rejected invalid and retained triggers, and correlated lifecycle events.
+- Selected cancellation, expiration, volume and event regression tests repeated five times with the race detector: passed.
+- `go mod tidy`: no changes to go.mod or go.sum.
+- CGO-free builds for Linux amd64 and arm64: passed. Native amd64 version command passed.
+- `node --check web/app.js` and JSDOM UI smoke test: passed (including all trigger types, playback options, cancel and clear actions).
+
+Not exercised: actual Snapcast/MPD clients and audible playback, real MQTT broker and ACLs, browser visual checks, native arm64 execution, Docker runtime and GitHub Actions/publishing.
+
+## Previous validation (R3)
+
 # Validation of R3
 
 Baseline: R1/R2. Tested locally on Linux amd64 with Go 1.27.5.

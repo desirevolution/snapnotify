@@ -40,6 +40,16 @@ async function submit(button, feedbackID, action) {
   catch (error) {feedback(feedbackID, error.message, true);}
   finally {button.disabled = false;button.textContent = old;}
 }
+function notificationOptions() {
+  const options = {};
+  for (const [id, field, scale] of [['job-volume','volume',1],['job-max-age','maxAgeMs',1000]]) {
+    const input = $(id);
+    if (!input.checkValidity()) throw new Error('Enter valid playback options.');
+    if (input.value !== '') options[field] = Number(input.value) * scale;
+  }
+  return options;
+}
+function jsonOptions(options) {return {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(options)};}
 function renderSounds(sounds) {
   $('sound-list').replaceChildren();$('sound-count').textContent = `${sounds.length} sound${sounds.length===1?"":"s"}`;
   if (!sounds.length) {const p = document.createElement('p');p.className = 'empty';p.textContent = 'No local sounds found. Use a URL or upload a file.';$('sound-list').append(p);}
@@ -49,20 +59,30 @@ function renderSounds(sounds) {
     const name = document.createElement('strong');name.textContent = sound.id;
     const file = document.createElement('small');file.textContent = sound.filename;info.append(name, file);
     const button = document.createElement('button');button.type = 'button';button.textContent = '▶ Play';button.setAttribute('aria-label', `Play ${sound.id}`);
-    button.addEventListener('click', () => submit(button, 'sounds-feedback', () => request(`/play/${encodeURIComponent(sound.id)}`, {method: 'POST'})));
+    button.addEventListener('click', () => submit(button, 'sounds-feedback', () => request(`/play/${encodeURIComponent(sound.id)}`, jsonOptions(notificationOptions()))));
     row.append(info, button);$('sound-list').append(row);
   }
 }
-$('url-form').addEventListener('submit', event => {event.preventDefault();const url = $('audio-url').value.trim();if (!/^https?:\/\//i.test(url)) {feedback('url-feedback', 'Enter an HTTP or HTTPS URL.', true);return;}submit(event.submitter, 'url-feedback', () => request('/play-url', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({url,save:$("save-url").checked})}));});
+$('url-form').addEventListener('submit', event => {event.preventDefault();const url = $('audio-url').value.trim();if (!/^https?:\/\//i.test(url)) {feedback('url-feedback', 'Enter an HTTP or HTTPS URL.', true);return;}submit(event.submitter, 'url-feedback', () => request('/play-url', jsonOptions({url,save:$("save-url").checked,...notificationOptions()})));});
 function selectedFile() {const file = $('audio-file').files[0];$('file-label').textContent = file ? file.name : 'Choose a file or drop it here';}
 $('audio-file').addEventListener('change', selectedFile);
 for (const name of ['dragenter', 'dragover']) $('drop').addEventListener(name, event => {event.preventDefault();$('drop').classList.add('dragging');});
 for (const name of ['dragleave', 'drop']) $('drop').addEventListener(name, () => $('drop').classList.remove('dragging'));
 $('drop').addEventListener('drop', event => {event.preventDefault();if (event.dataTransfer.files.length !== 1) {feedback('upload-feedback', 'Drop one file at a time.', true);return;}$('audio-file').files = event.dataTransfer.files;selectedFile();});
-$('upload-form').addEventListener('submit', event => {event.preventDefault();const file = $('audio-file').files[0];if (!file) return;if (config && file.size > config.max_file_size_mb * 1024 * 1024) {feedback('upload-feedback', 'The file exceeds the size limit.', true);return;}const data = new FormData();data.append('file', file);if($('save-upload').checked)data.append('save','true');submit(event.submitter, 'upload-feedback', () => request('/play-file', {method: 'POST', body: data}));});
+$('upload-form').addEventListener('submit', event => {event.preventDefault();const file = $('audio-file').files[0];if (!file) return;if (config && file.size > config.max_file_size_mb * 1024 * 1024) {feedback('upload-feedback', 'The file exceeds the size limit.', true);return;}const data = new FormData();data.append('file', file);if($('save-upload').checked)data.append('save','true');submit(event.submitter, 'upload-feedback', () => {for(const [key,value] of Object.entries(notificationOptions()))data.append(key,String(value));return request('/play-file', {method: 'POST', body: data});});});
 let lastHistory = '';
 let polling = false;
 let statusEpoch = 0;
+let currentJobID = '';
+let playbackActionBusy = false;
+async function playbackAction(action) {
+  if(playbackActionBusy)return;playbackActionBusy = true;$('cancel-playback').disabled=true;$('clear-queue').disabled=true;
+  try {const result=await action();statusEpoch++;feedback('playback-feedback',result.status==='cleared'?`Removed ${result.removed} queued notification(s).`:'Stopping playback…');}
+  catch(error) {feedback('playback-feedback',error.message,true);}
+  finally {playbackActionBusy=false;poll();}
+}
+$('cancel-playback').addEventListener('click',()=>playbackAction(()=>request('/api/playback/cancel',jsonOptions({id:currentJobID}))));
+$('clear-queue').addEventListener('click',()=>playbackAction(()=>request('/api/queue',{method:'DELETE'})));
 function renderHistory(s) {
  $('last-error').hidden = !s.last_error;
  $('last-error').textContent = s.last_error ? `Last error: ${s.last_error}` : '';
@@ -74,9 +94,10 @@ function renderHistory(s) {
  if (!s.history.length) {const li = document.createElement('li');li.className='empty';li.textContent='No notifications yet.';$('history').append(li);return;}
  for (const e of s.history) {
   const li=document.createElement('li');li.className=`history-row ${e.state}`;
-  const result=document.createElement('span');result.className='result';result.textContent=e.state==='completed'?'✓':'!';result.setAttribute('aria-label',e.state==='completed'?'Completed':'Failed');
+  const result=document.createElement('span');result.className='result';result.textContent=({completed:'✓',failed:'!',cancelled:'■',expired:'–'})[e.state]||'–';result.setAttribute('aria-label',e.state);
   const details=document.createElement('div');details.className='details';
   const label=document.createElement('strong');label.textContent=e.label;details.append(label);
+  if(e.state==='cancelled'||e.state==='expired'){const state=document.createElement('small');state.className='event-state';state.textContent=e.state==='cancelled'?'Cancelled':'Expired';details.append(state);}
   if(e.error){const error=document.createElement('small');error.textContent=e.error;details.append(error);}
   const time=document.createElement('time');time.dateTime=e.at;time.textContent=new Date(e.at).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
   li.append(result,details,time);$('history').append(li);
@@ -92,12 +113,12 @@ async function poll() {
   try {
     const s = await request('/api/status');if(epoch!==statusEpoch)return;$('connection').textContent = 'Connected';$('connection').classList.remove('offline');
     if (!volumeDirty) {$('volume').value = s.volume;$('volume-value').textContent = `${s.volume}%`;}
-    $('state').textContent = ({idle:'Idle', starting:'Starting', playing:'Playing', restoring:'Restoring'})[s.state] || s.state;
-    $('current').textContent = s.current?.label || 'No playback';$('queued').textContent = s.queue;$('pulse').classList.toggle('active', s.state !== 'idle');
+    $('state').textContent = ({idle:'Idle', starting:'Starting', playing:'Playing', cancelling:'Stopping', restoring:'Restoring'})[s.state] || s.state;
+    $('current').textContent = s.current ? s.current.label+(s.current.volume!=null?` · ${s.current.volume}%`:'') : 'No playback';currentJobID=s.current?.id||'';$('queued').textContent = s.queue;if(!playbackActionBusy){$('cancel-playback').disabled=!s.can_cancel;$('clear-queue').disabled=s.queue===0;}$('pulse').classList.toggle('active', s.state !== 'idle');
     $('mqtt').textContent = s.mqtt === 'disabled' ? 'MQTT disabled' : `MQTT: ${{connected:'connected', connecting:'connecting…', disconnected:'disconnected', 'subscription failed':'subscription failed'}[s.mqtt] || s.mqtt}`;
     renderHistory(s);
     if(Date.now()-lastSoundsRefresh>5000)refreshSounds();
-  } catch { $('connection').textContent = 'Unavailable';$('connection').classList.add('offline'); }
+  } catch { $('connection').textContent = 'Unavailable';$('connection').classList.add('offline');$('cancel-playback').disabled=true;$('clear-queue').disabled=true; }
   finally {polling = false;}
 }
 async function init() {

@@ -23,6 +23,8 @@ mqtt:
   enabled: false
   broker: tcp://mosquitto:1883 # ssl://mosquitto:8883 uses system trust roots.
   topic: notifications/play
+  availability_topic: ""     # Derived: notifications/availability
+  event_topic: ""            # Derived: notifications/events
   client_id: snapnotify      # Unique per snapnotify instance.
   username: ""
   password: ""

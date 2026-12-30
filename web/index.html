@@ -5,8 +5,10 @@
 <main>
   <header><div class="brand"><span class="logo" aria-hidden="true">♫</span><div><h1>snapnotify</h1></div></div><span class="connection" id="connection">Connecting…</span></header>
   <section class="player" aria-label="Playback status"><span class="pulse" id="pulse" aria-hidden="true"></span><div class="now"><span class="eyebrow" id="state">Idle</span><strong id="current">No playback</strong></div><div class="queue"><strong id="queued">0</strong><span>queued</span></div></section>
+  <div class="playback-actions"><button id="cancel-playback" type="button" class="secondary" disabled>Stop playback</button><button id="clear-queue" type="button" class="secondary" disabled>Clear queue</button><p class="feedback" id="playback-feedback" role="status"></p></div>
   <section class="volume-control" aria-label="Notification volume"><form id="volume-form"><label for="volume">Notification volume <output id="volume-value" for="volume">60%</output></label><div class="volume-input"><input id="volume" type="range" min="0" max="100" step="1" value="60"><button type="submit">Apply</button></div><p class="hint">Applies to the next notification. Resets on restart.</p><p class="feedback" id="volume-feedback" role="status"></p></form></section>
   <section class="card">
+    <details class="notification-options"><summary>Playback options</summary><div class="notification-fields"><label for="job-volume">Volume override (%)<input id="job-volume" type="number" min="0" max="100" step="1" placeholder="Default"></label><label for="job-max-age">Maximum wait (s)<input id="job-max-age" type="number" min="0" max="86400" step="1" placeholder="Unlimited"></label></div></details>
     <div class="tabs" role="tablist" aria-label="Audio source">
       <button id="tab-sounds" role="tab" aria-selected="true" aria-controls="sounds">Sounds</button>
       <button id="tab-url" role="tab" aria-selected="false" aria-controls="url" tabindex="-1">URL</button>

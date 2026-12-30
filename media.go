@@ -24,11 +24,13 @@ const sampleRate = 48000
 const bytesPerSecond = sampleRate * 4
 
 type Job struct {
-	ID                string  `json:"id"`
-	Label             string  `json:"label"`
-	DurationSeconds   float64 `json:"duration_seconds"`
-	Path              string  `json:"-"`
-	SavedSound        *Sound  `json:"saved_sound,omitempty"`
+	NotificationOptions
+	QueuedAt          time.Time `json:"queued_at"`
+	ID                string    `json:"id"`
+	Label             string    `json:"label"`
+	DurationSeconds   float64   `json:"duration_seconds"`
+	Path              string    `json:"-"`
+	SavedSound        *Sound    `json:"saved_sound,omitempty"`
 	originalPath      string
 	originalExtension string
 }

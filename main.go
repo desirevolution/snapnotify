@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -12,74 +11,9 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
-
-	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
 var version = "dev"
-
-func (a *App) startMQTT() mqtt.Client {
-	if !a.cfg.MQTT.Enabled {
-		return nil
-	}
-	inbox := make(chan string, a.cfg.Limits.QueueSize)
-	setState := func(s string) { a.mu.Lock(); a.status.MQTT = s; a.mu.Unlock() }
-	opts := mqtt.NewClientOptions().AddBroker(a.cfg.MQTT.Broker).SetClientID(a.cfg.MQTT.ClientID).SetUsername(a.cfg.MQTT.Username).SetPassword(a.cfg.MQTT.Password).SetCleanSession(true).SetResumeSubs(false).SetAutoReconnect(true).SetConnectRetry(true).SetConnectRetryInterval(5 * time.Second).SetConnectTimeout(5 * time.Second).SetTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12})
-	opts.SetConnectionLostHandler(func(_ mqtt.Client, _ error) { setState("disconnected"); slog.Warn("MQTT disconnected") })
-	opts.SetOnConnectHandler(func(c mqtt.Client) {
-		if a.ctx.Err() != nil {
-			return
-		}
-		t := c.Subscribe(a.cfg.MQTT.Topic, 0, func(_ mqtt.Client, m mqtt.Message) {
-			if m.Retained() {
-				return
-			}
-			if !validID.Match(m.Payload()) {
-				slog.Warn("MQTT message rejected: expected sound ID")
-				return
-			}
-			select {
-			case inbox <- string(m.Payload()):
-			default:
-				slog.Warn("MQTT input queue full; message discarded")
-			}
-		})
-		if !t.WaitTimeout(5*time.Second) || t.Error() != nil {
-			setState("subscription failed")
-			slog.Error("MQTT subscription failed")
-			return
-		}
-		setState("connected")
-	})
-	c := mqtt.NewClient(opts)
-	go func() { c.Connect() }()
-	go func() {
-		for {
-			select {
-			case <-a.ctx.Done():
-				return
-			case id := <-inbox:
-				if a.ctx.Err() != nil {
-					return
-				}
-				if err := a.acquire(); err != nil {
-					a.event(Job{ID: newID(), Label: id}, "failed", err)
-					continue
-				}
-				job, err := a.local(a.ctx, id)
-				if err == nil {
-					err = a.enqueue(job)
-				}
-				a.release()
-				if err != nil {
-					job.cleanup()
-					a.event(Job{ID: newID(), Label: id}, "failed", err)
-				}
-			}
-		}
-	}()
-	return c
-}
 
 func main() {
 	if err := runMain(); err != nil {
@@ -157,7 +91,7 @@ func runMain() error {
 		server.Close()
 	}
 	if mqttClient != nil {
-		mqttClient.Disconnect(0)
+		a.stopMQTT(mqttClient)
 	}
 	a.prepareWG.Wait()
 	<-done

@@ -25,18 +25,25 @@ type Status struct {
 	History   []Event `json:"history"`
 	MQTT      string  `json:"mqtt"`
 	Volume    int     `json:"volume"`
+	CanCancel bool    `json:"can_cancel"`
 }
+
+var errNotificationCancelled = errors.New("notification cancelled")
+
 type App struct {
-	cfg         Config
-	ctx         context.Context
-	tempDir     string
-	jobs        chan Job
-	preparing   chan struct{}
-	prepareWG   sync.WaitGroup
-	admissionMu sync.Mutex // Serializes producers without blocking status or playback.
-	mu          sync.Mutex
-	status      Status
-	closing     bool
+	cfg                Config
+	ctx                context.Context
+	tempDir            string
+	jobs               chan Job
+	preparing          chan struct{}
+	prepareWG          sync.WaitGroup
+	admissionMu        sync.Mutex // Serializes producers without blocking status or playback.
+	mu                 sync.Mutex
+	status             Status
+	closing            bool
+	activeCancel       context.CancelCauseFunc
+	mqttEvents         chan Event
+	mqttAvailabilityMu sync.Mutex
 }
 
 func newID() string {
@@ -51,7 +58,7 @@ func newApp(ctx context.Context, c Config, tempDir string) *App {
 	if c.MQTT.Enabled {
 		mqttState = "connecting"
 	}
-	a := &App{cfg: c, ctx: ctx, tempDir: tempDir, jobs: make(chan Job, c.Limits.QueueSize), preparing: make(chan struct{}, 2), status: Status{State: "idle", MQTT: mqttState, Volume: c.Audio.Volume, History: []Event{}}}
+	a := &App{cfg: c, ctx: ctx, tempDir: tempDir, jobs: make(chan Job, c.Limits.QueueSize), preparing: make(chan struct{}, 2), mqttEvents: make(chan Event, max(64, c.Limits.QueueSize*3)), status: Status{State: "idle", MQTT: mqttState, Volume: c.Audio.Volume, History: []Event{}}}
 	return a
 }
 func (a *App) notificationVolume() int { a.mu.Lock(); defer a.mu.Unlock(); return a.status.Volume }
@@ -72,6 +79,7 @@ func (a *App) snapshot() Status {
 	defer a.mu.Unlock()
 	s := a.status
 	s.Queue = len(a.jobs)
+	s.CanCancel = a.activeCancel != nil
 	s.History = append([]Event{}, s.History...)
 	return s
 }
@@ -103,10 +111,11 @@ func (a *App) event(job Job, state string, err error) {
 		a.status.History = a.status.History[:20]
 	}
 	a.mu.Unlock()
+	a.publishEvent(e)
 	if err != nil {
 		slog.Error("notification failed", "job", job.ID, "label", job.Label, "error", err)
 	} else {
-		slog.Info("notification finished", "job", job.ID, "label", job.Label)
+		slog.Info("notification finished", "job", job.ID, "label", job.Label, "state", state)
 	}
 }
 func (a *App) enqueue(job Job) error {
@@ -114,6 +123,9 @@ func (a *App) enqueue(job Job) error {
 }
 
 func (a *App) enqueuePrepared(job *Job) error {
+	if err := job.validate(); err != nil {
+		return err
+	}
 	a.admissionMu.Lock()
 	defer a.admissionMu.Unlock()
 	a.mu.Lock()
@@ -130,6 +142,8 @@ func (a *App) enqueuePrepared(job *Job) error {
 	if err := a.saveOriginal(job); err != nil {
 		return err
 	}
+	job.QueuedAt = time.Now()
+	a.publishEvent(Event{ID: job.ID, Label: job.Label, State: "queued", At: job.QueuedAt})
 	a.jobs <- *job
 	return nil
 }
@@ -149,6 +163,18 @@ func (a *App) acquire() error {
 }
 func (a *App) release() { <-a.preparing; a.prepareWG.Done() }
 
+// Publish events without blocking preparation or audio on a slow broker.
+func (a *App) publishEvent(e Event) {
+	if !a.cfg.MQTT.Enabled {
+		return
+	}
+	select {
+	case a.mqttEvents <- e:
+	default:
+		slog.Warn("MQTT event queue full; event discarded", "job", e.ID, "state", e.State)
+	}
+}
+
 func (a *App) run(done chan<- struct{}) {
 	defer close(done)
 	defer a.discardQueue()
@@ -161,33 +187,91 @@ func (a *App) run(done chan<- struct{}) {
 				job.cleanup()
 				return
 			}
+			if job.expired(time.Now()) {
+				job.cleanup()
+				a.event(job, "expired", nil)
+				continue
+			}
 			a.playBatch(job)
 		}
 	}
 }
 
-func (a *App) discardQueue() {
-	// An import already admitted may still be saving when context is
-	// cancelled. Wait for it before draining the last queued files.
+// Serialize with admissions, including an import currently being saved.
+// A job already taken by the worker is handled as current playback.
+func (a *App) drainQueue(record bool) int {
 	a.admissionMu.Lock()
 	defer a.admissionMu.Unlock()
+	count := 0
 	for {
 		select {
 		case job := <-a.jobs:
 			job.cleanup()
+			count++
+			if record {
+				a.event(job, "cancelled", nil)
+			}
 		default:
-			return
+			return count
 		}
 	}
 }
 
+func (a *App) discardQueue() { a.drainQueue(false) }
+
+func (a *App) activate(job Job, cancel context.CancelCauseFunc) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.status.State = "starting"
+	a.status.Current = &job
+	a.activeCancel = cancel
+}
+
+func (a *App) markPlaying(ctx context.Context) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	a.status.State = "playing"
+	return nil
+}
+
+func (a *App) deactivate() {
+	a.mu.Lock()
+	a.activeCancel = nil
+	a.mu.Unlock()
+}
+
+func (a *App) cancelPlayback(id string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.activeCancel == nil || a.status.Current == nil ||
+		(id != "" && a.status.Current.ID != id) {
+		return apiError{409, "no matching active notification"}
+	}
+	a.activeCancel(errNotificationCancelled)
+	a.activeCancel = nil
+	a.status.State = "cancelling"
+	return nil
+}
+
 func (a *App) playBatch(job Job) {
-	a.state("starting", &job)
-	s, err := a.begin(a.ctx)
+	ctx, cancel := context.WithCancelCause(a.ctx)
+	defer cancel(nil)
+	a.activate(job, cancel)
+	s, err := a.begin(ctx, job.effectiveVolume(a.notificationVolume()))
+	terminal := ""
 	defer func() {
+		a.deactivate()
+		a.state("restoring", &job)
 		job.cleanup()
-		err = errors.Join(err, s.restore())
-		a.finishJob(job, err)
+		restoreErr := s.restore()
+		if errors.Is(context.Cause(ctx), errNotificationCancelled) {
+			terminal, err = "cancelled", nil
+		}
+		err = errors.Join(err, restoreErr)
+		a.finishJob(job, terminal, err)
 		a.state("idle", nil)
 	}()
 	if err != nil {
@@ -195,34 +279,71 @@ func (a *App) playBatch(job Job) {
 	}
 
 	for {
-		a.state("playing", &job)
-		err = s.updateVolume(a.ctx)
+		if job.expired(time.Now()) {
+			terminal = "expired"
+			// A previous job's last samples may still be buffered.
+			a.deactivate()
+			a.state("restoring", &job)
+			err = s.silence(ctx, a.cfg.drainTime())
+			return
+		}
+		err = s.updateVolume(ctx, job.effectiveVolume(a.notificationVolume()))
+		if err != nil {
+			return
+		}
+		if job.expired(time.Now()) {
+			terminal = "expired"
+			// A previous job's last samples may still be buffered.
+			a.deactivate()
+			a.state("restoring", &job)
+			err = s.silence(ctx, a.cfg.drainTime())
+			return
+		}
+		if err = a.markPlaying(ctx); err != nil {
+			return
+		}
+		a.publishEvent(Event{ID: job.ID, Label: job.Label, State: "started", At: time.Now()})
+		err = s.play(ctx, job)
+		// Once deactivated, cancellation cannot affect a completed job.
+		a.deactivate()
 		if err == nil {
-			err = s.play(a.ctx, job)
+			err = ctx.Err()
 		}
 		if err != nil {
 			return
 		}
-		select {
-		case next := <-a.jobs:
-			job.cleanup()
-			a.finishJob(job, nil)
-			job = next
-			if err = a.ctx.Err(); err != nil {
+		// Skip expired queue entries before moving to the next active job.
+	nextJob:
+		for {
+			select {
+			case next := <-a.jobs:
+				if next.expired(time.Now()) {
+					next.cleanup()
+					a.event(next, "expired", nil)
+					continue
+				}
+				job.cleanup()
+				a.finishJob(job, "", nil)
+				job = next
+				a.activate(job, cancel)
+				if err = ctx.Err(); err != nil {
+					return
+				}
+				break nextJob
+			default:
+				a.state("restoring", &job)
+				err = s.silence(ctx, a.cfg.drainTime())
 				return
 			}
-		default:
-			a.state("restoring", &job)
-			err = s.silence(a.ctx, a.cfg.drainTime())
-			return
 		}
 	}
 }
 
-func (a *App) finishJob(job Job, err error) {
-	state := "completed"
+func (a *App) finishJob(job Job, state string, err error) {
 	if err != nil {
 		state = "failed"
+	} else if state == "" {
+		state = "completed"
 	}
 	a.event(job, state, err)
 }

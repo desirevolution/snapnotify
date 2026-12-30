@@ -175,7 +175,7 @@ Use `ssl://host:8883` for TLS with system CA verification. Set credentials in th
 
 ## Usage
 
-The UI supports configured sounds, direct URLs and single-file uploads. Volume changes apply to the next notification and reset to the configured value on restart. Successful saved imports appear immediately in the sound list. **Clear** removes recent notifications and the last error without interrupting playback or changing the queue.
+The UI supports configured sounds, direct URLs and single-file uploads. Global volume changes apply to subsequent notifications and reset on restart. The Playback options section can override volume and set a maximum queue wait for each submitted sound. Stop playback restores the current session and continues the queue. Clear queue removes waiting jobs while keeping the current playback running. Successful saved imports appear immediately in the sound list. **Clear** removes recent notifications and the last error without interrupting playback or changing the queue.
 
 ### HTTP
 
@@ -183,13 +183,24 @@ The UI supports configured sounds, direct URLs and single-file uploads. Volume c
 # Play a configured sound.
 curl -X POST http://localhost:8080/play/doorbell
 
+# Play with a per-notification volume and maximum age in milliseconds.
+curl -X POST http://localhost:8080/play/doorbell \
+  -H 'Content-Type: application/json' \
+  -d '{"volume":25,"maxAgeMs":10000}'
+
 # Download and play an audio file.
 curl -X POST http://localhost:8080/play-url \
   -H 'Content-Type: application/json' \
-  -d '{"url":"https://example.org/notification.mp3"}'
+  -d '{"url":"https://example.org/notification.mp3","volume":40}'
 
 # Upload and play a file.
-curl -X POST http://localhost:8080/play-file -F 'file=@notification.wav'
+curl -X POST http://localhost:8080/play-file -F 'file=@notification.wav' -F 'volume=30' -F 'maxAgeMs=10000'
+
+# Stop the current job; optionally send {"id":"job-id"} to avoid stopping a newer job.
+curl -X POST http://localhost:8080/api/playback/cancel
+
+# Clear accepted waiting jobs without stopping the current job.
+curl -X DELETE http://localhost:8080/api/queue
 
 # Set notification volume for subsequent playback.
 curl -X PUT http://localhost:8080/api/volume \
@@ -198,11 +209,18 @@ curl -X PUT http://localhost:8080/api/volume \
 
 Playback requests return `202` once the audio is prepared and queued. Later playback errors appear in the UI, status endpoint and logs. Error responses use `{"error":"message"}`.
 
+The optional `volume` field accepts an integer from 0 to 100. Omit it (or use JSON null) to inherit the current runtime volume when the job starts. It does not change the global volume. The optional `maxAgeMs` field accepts 0 (unlimited, the default) or a positive integer up to 86,400,000 (24 hours). Age starts at queue admission, after preparation and saving, and is checked before starting audio. An expired job produces an `expired` result without emitting notification audio. The response includes the job ID, options and `queued_at` timestamp. Multipart requests use the same field names as text values.
+
+The cancellation endpoint returns `202` when an active job has been asked to stop. If there is no cancellable job or the optional job ID no longer matches, the response is `409`. Cancellation may leave a brief already-buffered audible tail. It restores Snapcast/MPD before the next job starts. A restoration error is recorded as `failed`. Queue clearing returns `200` with `{"status":"cleared","removed":N}`. It removes admitted waiting jobs only. A job already taken by the worker, a preparation still in progress or a trigger arriving later is unaffected. Cleared jobs have a `cancelled` result. Saved originals remain in the sound directory.
+
+
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/ids` | All manual and discovered sound IDs |
 | `GET /api/sounds` | Sound IDs, filenames and source |
-| `GET /api/status` | Playback, queue, MQTT status and recent results |
+| `GET /api/status` | Playback, queue, current job, can_cancel, MQTT status and recent results |
+| `POST /api/playback/cancel` | Stop active playback (optional JSON job ID) |
+| `DELETE /api/queue` | Remove waiting notifications |
 | `GET /api/volume` | Current and configured default volume |
 | `GET /api/config` | Public settings and version |
 | `DELETE /api/history` | Clear recent results and the last error |
@@ -218,7 +236,30 @@ Publish a plain sound ID to the configured topic:
 mosquitto_pub -h localhost -t notifications/play -m doorbell -q 0
 ```
 
-The client uses QoS 0 and a clean session. Retained messages are ignored and offline messages are not replayed. MQTT accepts IDs only.
+JSON triggers can specify per-job options:
+
+```sh
+mosquitto_pub -h localhost -t notifications/play -m '{"id":"doorbell","volume":75,"maxAgeMs":10000}' -q 0
+```
+
+The client uses QoS 0 and a clean session. Retained triggers are ignored and offline triggers are not replayed. JSON triggers accept local sound IDs only; URL and upload playback use HTTP.
+
+When MQTT is enabled it also publishes:
+
+| Default topic | Payload | QoS / retain |
+|---|---|---|
+| `notifications/availability` | `online` after subscribing, `offline` on graceful shutdown or broker Last Will | 1 / yes |
+| `notifications/events` | JSON event with `id`, `label`, `state`, `at` and optional `error` | 0 / no |
+
+Example event:
+
+```json
+{"id":"a1b2c3","label":"doorbell","state":"completed","at":"2026-01-01T12:00:00Z"}
+```
+
+Event states are `queued`, `started`, `completed`, `failed`, `cancelled` and `expired`. The ID correlates events for one job. Queued and started events are MQTT only; terminal results also appear in HTTP status and the UI history. Event publication is best effort, uses a bounded in-memory queue, and never waits on MQTT from the audio worker. Events can be lost when disconnected or overloaded. Playback cancellation and queue clearing are available through HTTP and the Web UI.
+
+By default, output topics use the play topic's namespace (remove a trailing `/play`), or `snapnotify/<client-id>` for a wildcard play subscription. Set `mqtt.availability_topic` and `mqtt.event_topic` to override them; the topics must be distinct and concrete. Configure broker ACLs to allow subscriptions to the play topic and publication to both output topics (including the Last Will). For multiple instances, use distinct input and output topics and client IDs.
 
 ## Playback behavior
 

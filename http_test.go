@@ -242,3 +242,97 @@ func TestDownloadErrorsAndRedirects(t *testing.T) {
 		}
 	}
 }
+
+func TestNotificationOptionsAcrossHTTPInputs(t *testing.T) {
+	a := apiApp(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(wave(48000, 1, 960))
+	}))
+	defer server.Close()
+	check := func(w *httptest.ResponseRecorder, volume, age int) {
+		t.Helper()
+		if w.Code != 202 {
+			t.Fatalf("trigger failed: %d %s", w.Code, w.Body)
+		}
+		var reply struct {
+			Job Job `json:"job"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+			t.Fatal(err)
+		}
+		job := <-a.jobs
+		defer job.cleanup()
+		for _, j := range []Job{reply.Job, job} {
+			if j.Volume == nil || *j.Volume != volume || j.MaxAgeMS != age || j.QueuedAt.IsZero() {
+				t.Fatalf("options lost: %+v", j)
+			}
+		}
+	}
+	check(call(a, "POST", "/play/gong", `{"volume":0,"maxAgeMs":1000}`, "application/json"), 0, 1000)
+	check(call(a, "POST", "/play-url", `{"url":"`+server.URL+`","volume":75,"maxAgeMs":2500}`, "application/json"), 75, 2500)
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	writer.WriteField("maxAgeMs", "3000")
+	part, _ := writer.CreateFormFile("file", "gong.wav")
+	part.Write(wave(48000, 1, 960))
+	writer.WriteField("volume", "21")
+	writer.Close()
+	check(call(a, "POST", "/play-file", body.String(), writer.FormDataContentType()), 21, 3000)
+	if a.notificationVolume() != 60 {
+		t.Fatal("job options altered runtime volume")
+	}
+}
+
+func TestInvalidNotificationOptionsDoNotQueue(t *testing.T) {
+	a := apiApp(t)
+	for _, raw := range []string{
+		`null`, `[]`, `{"volume":-1}`, `{"volume":101}`, `{"volume":1.5}`, `{"maxAgeMs":-1}`,
+		`{"maxAgeMs":86400001}`, `{"maxAgeMs":"5"}`, `{"other":1}`, `{} {}`,
+	} {
+		if w := call(a, "POST", "/play/gong", raw, "application/json"); w.Code != 400 {
+			t.Fatalf("invalid options accepted: %s (%d)", raw, w.Code)
+		}
+	}
+	for _, values := range [][]string{{"101"}, {"0", "1"}, {"x"}} {
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		part, _ := writer.CreateFormFile("file", "gong.wav")
+		part.Write(wave(48000, 1, 960))
+		for _, v := range values {
+			writer.WriteField("volume", v)
+		}
+		writer.Close()
+		if w := call(a, "POST", "/play-file", body.String(), writer.FormDataContentType()); w.Code != 400 {
+			t.Fatalf("invalid form accepted: %v (%d)", values, w.Code)
+		}
+	}
+	if entries, _ := os.ReadDir(a.tempDir); len(entries) != 0 || len(a.jobs) != 0 {
+		t.Fatal("invalid options leaked files or jobs")
+	}
+}
+
+func TestClearQueuePreservesActiveJob(t *testing.T) {
+	a := apiApp(t)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	active := Job{ID: "playing", Label: "gong"}
+	a.activate(active, cancel)
+	if w := call(a, "POST", "/play/gong", "", ""); w.Code != 202 {
+		t.Fatal(w.Body)
+	}
+	w := call(a, "DELETE", "/api/queue", "", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"removed":1`) {
+		t.Fatalf("clear: %d %s", w.Code, w.Body)
+	}
+	s := a.snapshot()
+	if s.Queue != 0 || s.Current.ID != active.ID || !s.CanCancel || ctx.Err() != nil ||
+		len(s.History) != 1 || s.History[0].State != "cancelled" {
+		t.Fatalf("clear affected active playback: %+v", s)
+	}
+	if entries, _ := os.ReadDir(a.tempDir); len(entries) != 0 {
+		t.Fatal("cleared PCM leaked")
+	}
+	if w := call(a, "DELETE", "/api/queue", "", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"removed":0`) {
+		t.Fatal("empty clear not idempotent")
+	}
+}

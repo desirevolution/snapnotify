@@ -9,3 +9,6 @@
 .secondary{border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);padding:6px 12px;font-size:12px}.secondary:disabled{cursor:default}.activity .feedback{min-height:0;margin:0 0 8px}
 
 label.save-option{display:flex;align-items:center;gap:8px;margin:12px 0 16px;font-size:13px;font-weight:400}.save-option input{accent-color:var(--accent)}
+
+
+.playback-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:-12px 0 22px}.playback-actions .feedback{margin:0;min-height:0;font-size:12px}.notification-options{border-bottom:1px solid var(--border);padding:12px 24px}.notification-options summary{font-size:13px;font-weight:600;cursor:pointer;color:var(--muted)}.notification-fields{display:flex;flex-wrap:wrap;gap:16px;margin-top:12px}.notification-fields label{flex:1;min-width:120px}.notification-fields input{display:block;width:100%;margin-top:5px;border:1px solid var(--border);border-radius:8px;padding:8px;background:var(--bg);color:var(--text)}.history-row.cancelled .result,.history-row.expired .result{color:var(--muted)}.history-row .event-state{color:var(--muted)}

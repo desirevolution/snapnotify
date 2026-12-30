@@ -22,6 +22,7 @@ type testRig struct {
 	pauseCalls          int
 	resumeCalls         int
 	streamCalls         int
+	volumeCalls         []int
 	failSwitch          string
 	failVolume          int
 	dropVolumeReply     bool
@@ -116,6 +117,7 @@ func (r *testRig) acceptRPC() {
 					}
 				}
 			case "Client.SetVolume":
+				r.volumeCalls = append(r.volumeCalls, req.Params.Volume.Percent)
 				if r.stallRestoreVolumes && req.Params.Volume.Percent == 25 {
 					// Leave the socket open until the caller times out.
 					r.mu.Unlock()
@@ -181,7 +183,7 @@ func (r *testRig) acceptMPD() {
 
 func TestSessionRestoresAndRespectsMute(t *testing.T) {
 	r, a := rig(t)
-	s, err := a.begin(context.Background())
+	s, err := a.begin(context.Background(), a.notificationVolume())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +203,7 @@ func TestSessionRestoresAndRespectsMute(t *testing.T) {
 }
 func TestExternalChangesArePreserved(t *testing.T) {
 	r, a := rig(t)
-	s, err := a.begin(context.Background())
+	s, err := a.begin(context.Background(), a.notificationVolume())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +225,7 @@ func TestExternalChangesArePreserved(t *testing.T) {
 func TestRuntimeVolumeAndRestore(t *testing.T) {
 	r, a := rig(t)
 	a.changeVolume(75)
-	s, err := a.begin(context.Background())
+	s, err := a.begin(context.Background(), a.notificationVolume())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +236,7 @@ func TestRuntimeVolumeAndRestore(t *testing.T) {
 		t.Fatalf("want runtime volume 75, got %d", v)
 	}
 	a.changeVolume(42)
-	if err = s.updateVolume(context.Background()); err != nil {
+	if err = s.updateVolume(context.Background(), a.notificationVolume()); err != nil {
 		t.Fatal(err)
 	}
 	r.mu.Lock()
@@ -265,7 +267,7 @@ func TestPartialFailureRestoresMPDAndStreams(t *testing.T) {
 	r.status.Server.Groups = append(r.status.Server.Groups, g)
 	r.failSwitch = "bad"
 	r.mu.Unlock()
-	s, err := a.begin(context.Background())
+	s, err := a.begin(context.Background(), a.notificationVolume())
 	if err == nil {
 		t.Fatal("expected stream switch failure")
 	}
@@ -283,7 +285,7 @@ func TestNoAudibleClientsDoesNotPause(t *testing.T) {
 	r.mu.Lock()
 	r.status.Server.Groups[0].Muted = true
 	r.mu.Unlock()
-	s, err := a.begin(context.Background())
+	s, err := a.begin(context.Background(), a.notificationVolume())
 	if err == nil {
 		t.Fatal("expected no-client error")
 	}
@@ -299,7 +301,7 @@ func TestAlreadyPausedMPDStaysPaused(t *testing.T) {
 	r.mu.Lock()
 	r.mpdState = "pause"
 	r.mu.Unlock()
-	s, err := a.begin(context.Background())
+	s, err := a.begin(context.Background(), a.notificationVolume())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +320,7 @@ func TestNoMPDConfiguredStillPlaysAndRestores(t *testing.T) {
 	a.cfg.MPD.Address = ""
 	// Closing the listener makes any accidental MPD call fail immediately.
 	r.mpd.Close()
-	s, err := a.begin(context.Background())
+	s, err := a.begin(context.Background(), a.notificationVolume())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +340,7 @@ func TestNoMPDConfiguredStillPlaysAndRestores(t *testing.T) {
 func TestConfiguredUnavailableMPDFailsBeforeSwitching(t *testing.T) {
 	r, a := rig(t)
 	r.mpd.Close()
-	s, err := a.begin(context.Background())
+	s, err := a.begin(context.Background(), a.notificationVolume())
 	if err == nil {
 		t.Fatal("explicitly configured unavailable MPD must report an error")
 	}
@@ -398,7 +400,7 @@ func TestQueueFIFOAndPCMDelivery(t *testing.T) {
 func TestCancelledPlaybackRestores(t *testing.T) {
 	r, a := rig(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	s, err := a.begin(ctx)
+	s, err := a.begin(ctx, a.notificationVolume())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +430,7 @@ func TestFailedVolumeChangeRestoresPreviousVolume(t *testing.T) {
 	for _, drop := range []bool{false, true} {
 		t.Run(fmt.Sprintf("lostReply=%v", drop), func(t *testing.T) {
 			r, a := rig(t)
-			s, err := a.begin(context.Background())
+			s, err := a.begin(context.Background(), a.notificationVolume())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -437,7 +439,7 @@ func TestFailedVolumeChangeRestoresPreviousVolume(t *testing.T) {
 			r.dropVolumeReply = drop
 			r.mu.Unlock()
 			a.changeVolume(80)
-			if err = s.updateVolume(context.Background()); err == nil {
+			if err = s.updateVolume(context.Background(), a.notificationVolume()); err == nil {
 				t.Fatal("expected update failure")
 			}
 			if err = s.restore(); err != nil {
@@ -459,7 +461,7 @@ func TestStartupPreservesExternalVolumeOrMute(t *testing.T) {
 			r.mu.Lock()
 			r.onSwitchVolume = &v
 			r.mu.Unlock()
-			s, err := a.begin(context.Background())
+			s, err := a.begin(context.Background(), a.notificationVolume())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -490,7 +492,7 @@ func TestMPDResumesAfterSnapcastRestoreTimeout(t *testing.T) {
 		r.status.Server.Groups[0].Clients = append(r.status.Server.Groups[0].Clients, c)
 	}
 	r.mu.Unlock()
-	s, err := a.begin(context.Background())
+	s, err := a.begin(context.Background(), a.notificationVolume())
 	if err != nil {
 		t.Fatal(err)
 	}

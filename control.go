@@ -174,8 +174,8 @@ type session struct {
 	nextWrite  time.Time
 }
 
-func (a *App) begin(ctx context.Context) (s *session, err error) {
-	s = &session{a: a, groups: map[string]string{}, volumes: map[string]volumeChange{}, volume: a.notificationVolume()}
+func (a *App) begin(ctx context.Context, volume int) (s *session, err error) {
+	s = &session{a: a, groups: map[string]string{}, volumes: map[string]volumeChange{}, volume: volume}
 	// Always return the partial session so callers can undo partially applied changes.
 	status, err := a.snapStatus(ctx)
 	if err != nil {
@@ -291,8 +291,7 @@ func (s *session) setNotificationVolume(ctx context.Context, id string, percent 
 	return nil
 }
 
-func (s *session) updateVolume(ctx context.Context) error {
-	volume := s.a.notificationVolume()
+func (s *session) updateVolume(ctx context.Context, volume int) error {
 	if volume == s.volume {
 		return nil
 	}
@@ -305,7 +304,13 @@ func (s *session) updateVolume(ctx context.Context) error {
 		return err
 	}
 	for _, g := range status.Server.Groups {
+		if g.Muted || g.StreamID != s.a.cfg.Snapcast.Stream {
+			continue
+		}
 		for _, c := range g.Clients {
+			if !c.Connected {
+				continue
+			}
 			if change, ok := s.volumes[c.ID]; ok && c.Config.Volume == change.confirmed {
 				if err = s.setNotificationVolume(ctx, c.ID, volume); err != nil {
 					return err

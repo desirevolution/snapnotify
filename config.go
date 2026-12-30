@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -35,12 +37,14 @@ type Config struct {
 		Password string `yaml:"password"`
 	} `yaml:"mpd"`
 	MQTT struct {
-		Enabled  bool   `yaml:"enabled"`
-		Broker   string `yaml:"broker"`
-		Topic    string `yaml:"topic"`
-		ClientID string `yaml:"client_id"`
-		Username string `yaml:"username"`
-		Password string `yaml:"password"`
+		Enabled           bool   `yaml:"enabled"`
+		Broker            string `yaml:"broker"`
+		Topic             string `yaml:"topic"`
+		AvailabilityTopic string `yaml:"availability_topic"`
+		EventTopic        string `yaml:"event_topic"`
+		ClientID          string `yaml:"client_id"`
+		Username          string `yaml:"username"`
+		Password          string `yaml:"password"`
 	} `yaml:"mqtt"`
 	Limits struct {
 		QueueSize               int   `yaml:"queue_size"`
@@ -132,6 +136,12 @@ func (c Config) validate() error {
 		if c.MQTT.ClientID == "" || c.MQTT.Topic == "" {
 			return errors.New("mqtt.client_id and mqtt.topic required")
 		}
+		availability, events := c.mqttTopics()
+		if !concreteTopic(availability) || !concreteTopic(events) || availability == events ||
+			availability == c.MQTT.Topic || events == c.MQTT.Topic {
+			return errors.New("MQTT availability and event topics must be distinct concrete topics, different from mqtt.topic")
+		}
+
 	}
 	return nil
 }
@@ -139,4 +149,29 @@ func (c Config) validate() error {
 func (c Config) maxBytes() int64 { return c.Limits.MaxFileSizeMB * 1024 * 1024 }
 func (c Config) drainTime() time.Duration {
 	return time.Duration(c.Snapcast.BufferMS+c.Snapcast.SettleMS) * time.Millisecond
+}
+
+// Use sibling topics for the conventional .../play input. For wildcard
+// subscriptions derive the output namespace from the client ID.
+func (c Config) mqttTopics() (availability, events string) {
+	base := strings.TrimSuffix(c.MQTT.Topic, "/play")
+	if !concreteTopic(base) {
+		id := c.MQTT.ClientID
+		if !concreteTopic(id) {
+			id = suffixedID("client", id, 12)
+		}
+		base = "snapnotify/" + id
+	}
+	availability, events = c.MQTT.AvailabilityTopic, c.MQTT.EventTopic
+	if availability == "" {
+		availability = base + "/availability"
+	}
+	if events == "" {
+		events = base + "/events"
+	}
+	return availability, events
+}
+
+func concreteTopic(topic string) bool {
+	return topic != "" && len(topic) <= 65535 && utf8.ValidString(topic) && !strings.ContainsAny(topic, "+#\x00")
 }

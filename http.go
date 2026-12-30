@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -42,16 +43,11 @@ func fail(w http.ResponseWriter, err error) {
 	writeJSON(w, code, map[string]string{"error": message})
 }
 func readJSON(w http.ResponseWriter, r *http.Request, dst any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 8192)
-	d := json.NewDecoder(r.Body)
-	d.DisallowUnknownFields()
-	if err := d.Decode(dst); err != nil {
-		return apiError{400, "invalid JSON request"}
-	}
-	if err := d.Decode(new(any)); err != io.EOF {
-		return apiError{400, "expected one JSON object"}
-	}
-	return nil
+	return decodeRequestJSON(http.MaxBytesReader(w, r.Body, maxTriggerBytes), dst, false)
+}
+
+func readOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	return decodeRequestJSON(http.MaxBytesReader(w, r.Body, maxTriggerBytes), dst, true)
 }
 
 func (a *App) handler() http.Handler {
@@ -69,6 +65,23 @@ func (a *App) handler() http.Handler {
 	m.HandleFunc("DELETE /api/history", func(w http.ResponseWriter, r *http.Request) {
 		a.clearHistory()
 		writeJSON(w, 200, map[string]string{"status": "cleared"})
+	})
+	m.HandleFunc("POST /api/playback/cancel", func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			ID string `json:"id"`
+		}
+		if err := readOptionalJSON(w, r, &payload); err != nil {
+			fail(w, err)
+			return
+		}
+		if err := a.cancelPlayback(payload.ID); err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 202, map[string]string{"status": "cancelling"})
+	})
+	m.HandleFunc("DELETE /api/queue", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"status": "cleared", "removed": a.drainQueue(true)})
 	})
 	m.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, a.snapshot()) })
 	m.HandleFunc("GET /api/sounds", func(w http.ResponseWriter, r *http.Request) {
@@ -130,20 +143,35 @@ func (a *App) handler() http.Handler {
 		writeJSON(w, 202, map[string]any{"status": "queued", "job": job})
 	}
 	m.HandleFunc("POST /play/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var options NotificationOptions
+		if err := readOptionalJSON(w, r, &options); err != nil {
+			fail(w, err)
+			return
+		}
+		if err := options.validate(); err != nil {
+			fail(w, err)
+			return
+		}
 		if err := a.acquire(); err != nil {
 			fail(w, err)
 			return
 		}
 		defer a.release()
 		job, err := a.local(r.Context(), r.PathValue("id"))
+		job.NotificationOptions = options
 		accepted(w, r, job, err)
 	})
 	m.HandleFunc("POST /play-url", func(w http.ResponseWriter, r *http.Request) {
 		var payload struct {
 			URL  string `json:"url"`
 			Save bool   `json:"save"`
+			NotificationOptions
 		}
 		if err := readJSON(w, r, &payload); err != nil {
+			fail(w, err)
+			return
+		}
+		if err := payload.validate(); err != nil {
 			fail(w, err)
 			return
 		}
@@ -157,6 +185,7 @@ func (a *App) handler() http.Handler {
 			return
 		}
 		job, err := a.fromURL(r.Context(), payload.URL, payload.Save)
+		job.NotificationOptions = payload.NotificationOptions
 		accepted(w, r, job, err)
 	})
 	m.HandleFunc("POST /play-file", func(w http.ResponseWriter, r *http.Request) {
@@ -200,6 +229,8 @@ func (a *App) prepareUpload(w http.ResponseWriter, r *http.Request) (Job, error)
 	}
 	var job Job
 	seen, saveSeen, save := false, false, false
+	var options NotificationOptions
+	var volumeSeen, ageSeen bool
 	for {
 		part, err := reader.NextPart()
 		if err == io.EOF {
@@ -232,8 +263,29 @@ func (a *App) prepareUpload(w http.ResponseWriter, r *http.Request) (Job, error)
 				return job, apiError{400, "save must be true or false"}
 			}
 			save = string(value) == "true"
+		case "volume", "maxAgeMs":
+			field := part.FormName()
+			if part.FileName() != "" || (field == "volume" && volumeSeen) || (field == "maxAgeMs" && ageSeen) {
+				return job, apiError{400, "send at most one value for " + field}
+			}
+			value, err := io.ReadAll(io.LimitReader(part, 17))
+			if err != nil {
+				return job, err
+			}
+			n, err := strconv.Atoi(string(value))
+			if err != nil {
+				return job, apiError{400, field + " must be an integer"}
+			}
+			if field == "volume" {
+				options.Volume, volumeSeen = &n, true
+			} else {
+				options.MaxAgeMS, ageSeen = n, true
+			}
+			if err := options.validate(); err != nil {
+				return job, err
+			}
 		default:
-			return job, apiError{400, "expected file and optional save fields"}
+			return job, apiError{400, "expected file and optional save, volume, maxAgeMs fields"}
 		}
 		if err := part.Close(); err != nil {
 			return job, err
@@ -249,5 +301,6 @@ func (a *App) prepareUpload(w http.ResponseWriter, r *http.Request) (Job, error)
 	if !save {
 		job.discardOriginal()
 	}
+	job.NotificationOptions = options
 	return job, nil
 }

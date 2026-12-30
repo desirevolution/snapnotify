@@ -47,3 +47,32 @@ func TestOptionalMPDConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMQTTOutputTopics(t *testing.T) {
+	c := defaultConfig()
+	c.MQTT.Enabled = true
+	c.MQTT.Broker = "tcp://localhost:1883"
+	if a, e := c.mqttTopics(); a != "notifications/availability" || e != "notifications/events" {
+		t.Fatalf("unexpected defaults: %s %s", a, e)
+	}
+	c.MQTT.Topic = "home/audio/play"
+	if a, e := c.mqttTopics(); a != "home/audio/availability" || e != "home/audio/events" {
+		t.Fatalf("unexpected derived topics: %s %s", a, e)
+	}
+	c.MQTT.Topic = "home/#"
+	if a, e := c.mqttTopics(); a != "snapnotify/snapnotify/availability" || e != "snapnotify/snapnotify/events" {
+		t.Fatalf("wildcard fallback: %s %s", a, e)
+	}
+	for _, topic := range []string{"bad/#", "bad/+", "home/#", "same"} {
+		c.MQTT.AvailabilityTopic = topic
+		c.MQTT.EventTopic = "same"
+		if err := c.validate(); err == nil {
+			t.Fatalf("invalid MQTT output topic accepted: %q", topic)
+		}
+	}
+	c.MQTT.AvailabilityTopic = "custom/available"
+	c.MQTT.EventTopic = "custom/event"
+	if err := c.validate(); err != nil {
+		t.Fatal(err)
+	}
+}
