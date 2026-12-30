@@ -153,11 +153,18 @@ func (a *App) mpd(ctx context.Context, command string) (map[string]string, error
 	return run(command)
 }
 
+// Keep both the last acknowledged value and the attempted value. A failed
+// RPC may have changed the server before its response was lost.
+type volumeChange struct {
+	original  Volume
+	confirmed Volume
+	attempted Volume
+}
+
 type session struct {
 	a          *App
 	groups     map[string]string
-	volumes    map[string]Volume
-	applied    map[string]Volume
+	volumes    map[string]volumeChange
 	volume     int
 	paused     bool
 	mpdSong    string
@@ -168,7 +175,7 @@ type session struct {
 }
 
 func (a *App) begin(ctx context.Context) (s *session, err error) {
-	s = &session{a: a, groups: map[string]string{}, volumes: map[string]Volume{}, applied: map[string]Volume{}, volume: a.notificationVolume()}
+	s = &session{a: a, groups: map[string]string{}, volumes: map[string]volumeChange{}, volume: a.notificationVolume()}
 	// Always return the partial session so callers can undo partially applied changes.
 	status, err := a.snapStatus(ctx)
 	if err != nil {
@@ -235,19 +242,53 @@ func (a *App) begin(ctx context.Context) (s *session, err error) {
 	if err = s.silence(ctx, a.cfg.drainTime()); err != nil {
 		return s, err
 	}
+	// Only adjust the original participants that are still eligible.
+	// In particular, do not overwrite volume/mute changes made while
+	// switching streams or waiting for the old audio buffer to drain.
+	type participant struct {
+		group  string
+		volume Volume
+	}
+	participants := map[string]participant{}
 	for _, g := range groups {
 		for _, c := range g.Clients {
-			if !c.Connected || c.Config.Volume.Muted {
+			if c.Connected && !c.Config.Volume.Muted {
+				participants[c.ID] = participant{g.ID, c.Config.Volume}
+			}
+		}
+	}
+	status, err = a.snapStatus(ctx)
+	if err != nil {
+		return s, err
+	}
+	for _, g := range status.Server.Groups {
+		if g.Muted || g.StreamID != a.cfg.Snapcast.Stream {
+			continue
+		}
+		for _, c := range g.Clients {
+			initial, ok := participants[c.ID]
+			if !ok || initial.group != g.ID || !c.Connected || c.Config.Volume != initial.volume {
 				continue
 			}
-			s.volumes[c.ID] = c.Config.Volume
-			s.applied[c.ID] = Volume{Percent: s.volume}
-			if err = a.setVolume(ctx, c.ID, s.applied[c.ID]); err != nil {
+			s.volumes[c.ID] = volumeChange{original: initial.volume, confirmed: initial.volume}
+			if err = s.setNotificationVolume(ctx, c.ID, s.volume); err != nil {
 				return s, err
 			}
 		}
 	}
 	return s, nil
+}
+
+func (s *session) setNotificationVolume(ctx context.Context, id string, percent int) error {
+	change := s.volumes[id]
+	change.attempted = Volume{Percent: percent}
+	s.volumes[id] = change
+	if err := s.a.setVolume(ctx, id, change.attempted); err != nil {
+		return err
+	}
+	change.confirmed = change.attempted
+	s.volumes[id] = change
+	return nil
 }
 
 func (s *session) updateVolume(ctx context.Context) error {
@@ -265,9 +306,8 @@ func (s *session) updateVolume(ctx context.Context) error {
 	}
 	for _, g := range status.Server.Groups {
 		for _, c := range g.Clients {
-			if last, ok := s.applied[c.ID]; ok && c.Config.Volume == last {
-				s.applied[c.ID] = Volume{Percent: volume}
-				if err = s.a.setVolume(ctx, c.ID, s.applied[c.ID]); err != nil {
+			if change, ok := s.volumes[c.ID]; ok && c.Config.Volume == change.confirmed {
+				if err = s.setNotificationVolume(ctx, c.ID, volume); err != nil {
 					return err
 				}
 			}
@@ -367,8 +407,16 @@ func (s *session) restore() error {
 	if s.conn != nil {
 		s.conn.Close()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+	snapCtx, cancelSnap := context.WithTimeout(context.Background(), 15*time.Second)
+	err := s.restoreSnapcast(snapCtx)
+	cancelSnap()
+	// Snapcast failures must not consume the time needed to resume MPD.
+	mpdCtx, cancelMPD := context.WithTimeout(context.Background(), 2*rpcTimeout)
+	defer cancelMPD()
+	return errors.Join(err, s.restoreMPD(mpdCtx))
+}
+
+func (s *session) restoreSnapcast(ctx context.Context) error {
 	var errs []error
 	if len(s.groups) > 0 || len(s.volumes) > 0 {
 		status, err := s.a.snapStatus(ctx)
@@ -377,10 +425,10 @@ func (s *session) restore() error {
 		} else {
 			for _, g := range status.Server.Groups {
 				for _, c := range g.Clients {
-					if old, ok := s.volumes[c.ID]; ok {
+					if change, ok := s.volumes[c.ID]; ok && c.Config.Volume != change.original {
 						// Respect external volume/mute changes made during playback.
-						if c.Config.Volume == s.applied[c.ID] {
-							if err = s.a.setVolume(ctx, c.ID, old); err != nil {
+						if c.Config.Volume == change.confirmed || c.Config.Volume == change.attempted {
+							if err = s.a.setVolume(ctx, c.ID, change.original); err != nil {
 								errs = append(errs, err)
 							}
 						} else {
@@ -396,15 +444,19 @@ func (s *session) restore() error {
 			}
 		}
 	}
-	if s.paused {
-		state, err := s.a.mpd(ctx, "status")
-		if err != nil {
-			errs = append(errs, err)
-		} else if state["state"] == "pause" && state["songid"] == s.mpdSong && (s.mpdElapsed == "" || state["elapsed"] == s.mpdElapsed) {
-			if _, err = s.a.mpd(ctx, "pause 0"); err != nil {
-				errs = append(errs, err)
-			}
-		}
-	}
 	return errors.Join(errs...)
+}
+
+func (s *session) restoreMPD(ctx context.Context) error {
+	if !s.paused {
+		return nil
+	}
+	state, err := s.a.mpd(ctx, "status")
+	if err != nil {
+		return err
+	}
+	if state["state"] == "pause" && state["songid"] == s.mpdSong && (s.mpdElapsed == "" || state["elapsed"] == s.mpdElapsed) {
+		_, err = s.a.mpd(ctx, "pause 0")
+	}
+	return err
 }

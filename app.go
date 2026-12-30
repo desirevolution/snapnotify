@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
-	"os"
 	"sync"
 	"time"
 )
@@ -28,15 +27,16 @@ type Status struct {
 	Volume    int     `json:"volume"`
 }
 type App struct {
-	cfg       Config
-	ctx       context.Context
-	tempDir   string
-	jobs      chan Job
-	preparing chan struct{}
-	prepareWG sync.WaitGroup
-	mu        sync.Mutex
-	status    Status
-	closing   bool
+	cfg         Config
+	ctx         context.Context
+	tempDir     string
+	jobs        chan Job
+	preparing   chan struct{}
+	prepareWG   sync.WaitGroup
+	admissionMu sync.Mutex // Serializes producers without blocking status or playback.
+	mu          sync.Mutex
+	status      Status
+	closing     bool
 }
 
 func newID() string {
@@ -114,23 +114,24 @@ func (a *App) enqueue(job Job) error {
 }
 
 func (a *App) enqueuePrepared(job *Job) error {
+	a.admissionMu.Lock()
+	defer a.admissionMu.Unlock()
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.closing || a.ctx.Err() != nil {
+	stopping := a.closing || a.ctx.Err() != nil
+	a.mu.Unlock()
+	if stopping {
 		return apiError{503, "service is stopping"}
 	}
 	if len(a.jobs) >= cap(a.jobs) {
 		return apiError{429, "notification queue is full"}
 	}
+	// The slot is reserved: only this producer can send, and the worker
+	// can only remove jobs. Shutdown waits for this admission to finish.
 	if err := a.saveOriginal(job); err != nil {
 		return err
 	}
-	select {
-	case a.jobs <- *job:
-		return nil
-	default:
-		return apiError{429, "notification queue is full"}
-	}
+	a.jobs <- *job
+	return nil
 }
 func (a *App) acquire() error {
 	a.mu.Lock()
@@ -150,70 +151,78 @@ func (a *App) release() { <-a.preparing; a.prepareWG.Done() }
 
 func (a *App) run(done chan<- struct{}) {
 	defer close(done)
-	defer func() {
-		for {
-			select {
-			case job := <-a.jobs:
-				os.Remove(job.Path)
-			default:
-				return
-			}
-		}
-	}()
+	defer a.discardQueue()
 	for {
-		var job Job
 		select {
 		case <-a.ctx.Done():
 			return
-		case job = <-a.jobs:
+		case job := <-a.jobs:
+			if a.ctx.Err() != nil {
+				job.cleanup()
+				return
+			}
+			a.playBatch(job)
 		}
-		if a.ctx.Err() != nil {
-			os.Remove(job.Path)
+	}
+}
+
+func (a *App) discardQueue() {
+	// An import already admitted may still be saving when context is
+	// cancelled. Wait for it before draining the last queued files.
+	a.admissionMu.Lock()
+	defer a.admissionMu.Unlock()
+	for {
+		select {
+		case job := <-a.jobs:
+			job.cleanup()
+		default:
 			return
 		}
-		a.state("starting", &job)
-		s, err := a.begin(a.ctx)
-		if err != nil {
-			err = errors.Join(err, s.restore())
-			os.Remove(job.Path)
-			a.event(job, "failed", err)
-			a.state("idle", nil)
-			continue
-		}
-		for {
-			a.state("playing", &job)
-			err = s.updateVolume(a.ctx)
-			if err == nil {
-				err = s.play(a.ctx, job)
-			}
-			os.Remove(job.Path)
-			if err != nil {
-				err = errors.Join(err, s.restore())
-				a.event(job, "failed", err)
-				break
-			}
-			select {
-			case next := <-a.jobs:
-				a.event(job, "completed", nil)
-				job = next
-				if a.ctx.Err() == nil {
-					continue
-				}
-				os.Remove(job.Path)
-				err = errors.Join(a.ctx.Err(), s.restore())
-				a.event(job, "failed", err)
-			default:
-				a.state("restoring", &job)
-				err = s.silence(a.ctx, a.cfg.drainTime())
-				err = errors.Join(err, s.restore())
-				state := "completed"
-				if err != nil {
-					state = "failed"
-				}
-				a.event(job, state, err)
-			}
-			break
-		}
-		a.state("idle", nil)
 	}
+}
+
+func (a *App) playBatch(job Job) {
+	a.state("starting", &job)
+	s, err := a.begin(a.ctx)
+	defer func() {
+		job.cleanup()
+		err = errors.Join(err, s.restore())
+		a.finishJob(job, err)
+		a.state("idle", nil)
+	}()
+	if err != nil {
+		return
+	}
+
+	for {
+		a.state("playing", &job)
+		err = s.updateVolume(a.ctx)
+		if err == nil {
+			err = s.play(a.ctx, job)
+		}
+		if err != nil {
+			return
+		}
+		select {
+		case next := <-a.jobs:
+			job.cleanup()
+			a.finishJob(job, nil)
+			job = next
+			if err = a.ctx.Err(); err != nil {
+				return
+			}
+		default:
+			a.state("restoring", &job)
+			err = s.silence(a.ctx, a.cfg.drainTime())
+			return
+		}
+	}
+}
+
+func (a *App) finishJob(job Job, err error) {
+	state := "completed"
+	if err != nil {
+		state = "failed"
+	}
+	a.event(job, state, err)
 }

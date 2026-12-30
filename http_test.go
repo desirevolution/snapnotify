@@ -30,7 +30,7 @@ func apiApp(t *testing.T) *App {
 		for {
 			select {
 			case j := <-a.jobs:
-				os.Remove(j.Path)
+				j.cleanup()
 			default:
 				return
 			}

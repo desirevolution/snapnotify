@@ -37,8 +37,13 @@ func (j Job) cleanup() {
 	if j.Path != "" {
 		os.Remove(j.Path)
 	}
+	j.discardOriginal()
+}
+
+func (j *Job) discardOriginal() {
 	if j.originalPath != "" {
 		os.Remove(j.originalPath)
+		j.originalPath = ""
 	}
 }
 
@@ -110,7 +115,9 @@ func (a *App) prepareInput(ctx context.Context, source io.Reader, label string, 
 	}
 	header := make([]byte, 12)
 	io.ReadFull(input, header)
-	input.Seek(0, 0)
+	if _, err = input.Seek(0, 0); err != nil {
+		return job, err
+	}
 	ext := ".mp3"
 	if bytes.Equal(header[:4], []byte("RIFF")) {
 		ext = ".wav"
@@ -149,7 +156,9 @@ func decodePCM(ctx context.Context, input *os.File, out io.Writer, maxSeconds in
 	}()
 	header := make([]byte, 12)
 	n, _ := io.ReadFull(input, header)
-	input.Seek(0, 0)
+	if _, err = input.Seek(0, 0); err != nil {
+		return 0, err
+	}
 	var decoder interface {
 		beep.Streamer
 		Close() error

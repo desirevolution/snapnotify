@@ -23,6 +23,10 @@ type testRig struct {
 	resumeCalls         int
 	streamCalls         int
 	failSwitch          string
+	failVolume          int
+	dropVolumeReply     bool
+	onSwitchVolume      *Volume
+	stallRestoreVolumes bool
 	control, audio, mpd net.Listener
 	audioResult         chan []byte
 }
@@ -105,16 +109,33 @@ func (r *testRig) acceptRPC() {
 					for i := range r.status.Server.Groups {
 						if r.status.Server.Groups[i].ID == req.Params.ID {
 							r.status.Server.Groups[i].StreamID = req.Params.StreamID
+							if req.Params.StreamID == "c1" && r.onSwitchVolume != nil {
+								r.status.Server.Groups[i].Clients[0].Config.Volume = *r.onSwitchVolume
+							}
 						}
 					}
 				}
 			case "Client.SetVolume":
+				if r.stallRestoreVolumes && req.Params.Volume.Percent == 25 {
+					// Leave the socket open until the caller times out.
+					r.mu.Unlock()
+					_, _ = io.Copy(io.Discard, c)
+					r.mu.Lock()
+					return
+				}
+				if r.failVolume != 0 && req.Params.Volume.Percent == r.failVolume && !r.dropVolumeReply {
+					rpcError = map[string]any{"code": -1, "message": "test failure"}
+					break
+				}
 				for i := range r.status.Server.Groups {
 					for j := range r.status.Server.Groups[i].Clients {
 						if r.status.Server.Groups[i].Clients[j].ID == req.Params.ID {
 							r.status.Server.Groups[i].Clients[j].Config.Volume = req.Params.Volume
 						}
 					}
+				}
+				if r.dropVolumeReply && r.failVolume != 0 && req.Params.Volume.Percent == r.failVolume {
+					return // The change was applied but the reply is lost.
 				}
 			default:
 				rpcError = map[string]any{"code": -32601, "message": "unknown method"}
@@ -400,5 +421,88 @@ func TestMPDErrorDoesNotLeakPassword(t *testing.T) {
 	_, err := a.mpd(context.Background(), "status")
 	if err == nil || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("invalid auth error: %v", err)
+	}
+}
+
+func TestFailedVolumeChangeRestoresPreviousVolume(t *testing.T) {
+	for _, drop := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lostReply=%v", drop), func(t *testing.T) {
+			r, a := rig(t)
+			s, err := a.begin(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.mu.Lock()
+			r.failVolume = 80
+			r.dropVolumeReply = drop
+			r.mu.Unlock()
+			a.changeVolume(80)
+			if err = s.updateVolume(context.Background()); err == nil {
+				t.Fatal("expected update failure")
+			}
+			if err = s.restore(); err != nil {
+				t.Fatal(err)
+			}
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if got := r.status.Server.Groups[0].Clients[0].Config.Volume; got != (Volume{Percent: 25}) {
+				t.Fatalf("incorrect restored volume: %+v", got)
+			}
+		})
+	}
+}
+
+func TestStartupPreservesExternalVolumeOrMute(t *testing.T) {
+	for _, v := range []Volume{{Percent: 31}, {Percent: 25, Muted: true}} {
+		t.Run(fmt.Sprint(v), func(t *testing.T) {
+			r, a := rig(t)
+			r.mu.Lock()
+			r.onSwitchVolume = &v
+			r.mu.Unlock()
+			s, err := a.begin(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.mu.Lock()
+			got := r.status.Server.Groups[0].Clients[0].Config.Volume
+			r.mu.Unlock()
+			if err = s.restore(); err != nil {
+				t.Fatal(err)
+			}
+			if got != v {
+				t.Fatalf("startup overwrote external change: got %+v want %+v", got, v)
+			}
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if got = r.status.Server.Groups[0].Clients[0].Config.Volume; got != v {
+				t.Fatal("restore overwrote external change")
+			}
+		})
+	}
+}
+
+func TestMPDResumesAfterSnapcastRestoreTimeout(t *testing.T) {
+	r, a := rig(t)
+	r.mu.Lock()
+	for i := 0; i < 4; i++ {
+		c := r.status.Server.Groups[0].Clients[0]
+		c.ID = fmt.Sprintf("extra-%d", i)
+		r.status.Server.Groups[0].Clients = append(r.status.Server.Groups[0].Clients, c)
+	}
+	r.mu.Unlock()
+	s, err := a.begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	r.stallRestoreVolumes = true
+	r.mu.Unlock()
+	if err := s.restore(); err == nil {
+		t.Fatal("expected Snapcast restore timeout")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.mpdState != "play" || r.resumeCalls != 1 {
+		t.Fatal("Snapcast timeout prevented MPD resume")
 	}
 }

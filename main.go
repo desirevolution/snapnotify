@@ -72,9 +72,7 @@ func (a *App) startMQTT() mqtt.Client {
 				}
 				a.release()
 				if err != nil {
-					if job.Path != "" {
-						os.Remove(job.Path)
-					}
+					job.cleanup()
 					a.event(Job{ID: newID(), Label: id}, "failed", err)
 				}
 			}

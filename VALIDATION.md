@@ -1,4 +1,23 @@
-# Validation of v0.2.0-dev
+# Validation of R1/R2
+
+Source baseline: `498972c326801bab545b1540a000232bdf13f6cc`.
+
+Validated locally with Go 1.27.5 on Linux amd64:
+
+- `gofmt` formatting and `go vet ./...`: passed.
+- `go test -race -count=1 -cover ./...`: passed (80.3% statement coverage, 47 top-level tests).
+- Regression tests cover rejected and unacknowledged volume changes, external volume and mute changes during startup, MPD resume after the full Snapcast restoration timeout, concurrent saved imports, independent status/volume access, and cleanup during shutdown.
+- Admission and shutdown regression tests repeated 10 times with the race detector: passed.
+- `go mod tidy`: no changes to go.mod or go.sum.
+- CGO-free Linux builds for amd64 and arm64: passed. The amd64 version command ran successfully.
+- Compose YAML parsed successfully; production and development definitions match except image/build.
+- `node --check web/app.js`: passed.
+
+Not exercised: actual Snapcast/MPD clients and audible playback, Docker image build/run (Docker is unavailable), native arm64 execution, JSDOM UI smoke test, GitHub Actions and publication. The frontend is unchanged.
+
+## Previous validation (historical)
+
+### Validation of v0.2.0-dev
 
 Validated in the development environment:
 
@@ -23,4 +42,4 @@ Not exercised here:
 - Docker image build/run and GHCR publication: this environment has no Docker runtime and no target repository was specified.
 - GitHub Actions execution and native execution of the arm64 binary.
 
-See README.md for the first test against your Docker setup. The archive includes development binaries in `dist/` and their SHA-256 checksums; the GitHub release workflow produces versioned release archives separately.
+See README.md for the first test against your Docker setup.

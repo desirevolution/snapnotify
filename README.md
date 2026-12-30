@@ -19,13 +19,13 @@ Play audio notifications through Snapcast using a web UI, HTTP or MQTT. Supports
 cp config.example.yaml config.yaml
 mkdir -p sounds
 # Edit config.yaml before starting.
-docker compose -f compose.yml pull
-docker compose -f compose.yml up -d
+docker compose pull
+docker compose up -d
 ```
 
 Open [http://localhost:8080](http://localhost:8080). The service has no authentication and is intended for a trusted internal network. The default port binding is localhost only; change it to the host's LAN address or use an internal reverse proxy for remote access.
 
-`compose.yml` uses `ghcr.io/desirevolution/snapnotify:latest`. To update, repeat the `pull` and `up` commands. Keep your configuration and sound files.
+`compose.yaml` uses `ghcr.io/desirevolution/snapnotify:latest`. To update, repeat the `pull` and `up` commands. Keep your configuration and sound files.
 
 For a local build instead:
 
@@ -34,6 +34,8 @@ docker compose -f compose.dev.yml up -d --build
 ```
 
 Both Compose files are standalone alternatives. Do not combine them. Files must be readable by the selected container user (default `65532:65532`). Create `config.yaml` as a file before starting; configuration changes require a restart.
+
+If upgrading an existing checkout, remove the old `compose.yml` file to avoid ambiguity.
 
 ### Snapserver
 
@@ -129,7 +131,7 @@ Invalid files and requests rejected before queue admission are not saved. After 
 The sounds directory must be writable when saving is enabled. Both Compose files mount it read/write. To run as your host user, for example:
 
 ```sh
-SNAPNOTIFY_UID=$(id -u) SNAPNOTIFY_GID=$(id -g) docker compose -f compose.yml up -d
+SNAPNOTIFY_UID=$(id -u) SNAPNOTIFY_GID=$(id -g) docker compose up -d
 ```
 
 Calls without `save: true` remain temporary, independently of any previous request.
@@ -240,10 +242,10 @@ To publish, create a version such as `v0.3.0` under **GitHub → Releases** and 
 
 The workflow uses `GITHUB_TOKEN`. Enable package publishing and make the GHCR package public for unauthenticated image pulls. Normal CI runs on branch pushes and pull requests without publishing.
 
--## About this project
--
--This project was built with AI assistance. I'm a lazy dev.
--
--## License
--
--[MIT](LICENSE).
+## About this project
+
+This project was built with AI assistance. I'm a lazy dev.
+
+## License
+
+[MIT](LICENSE).

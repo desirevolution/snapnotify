@@ -1,5 +1,13 @@
 # Changelog
 
+## R1/R2 (unreleased)
+
+- Restore notification volumes after failed or unacknowledged volume changes, preserving detectable manual adjustments.
+- Refresh participant status before increasing notification volume and reserve a separate timeout for MPD recovery.
+- Keep status and playback responsive during saved imports, with queue admission serialized and drained on shutdown.
+- Centralize batch restoration and temporary-file cleanup, extract multipart parsing, and hash saved audio while copying.
+- Use `compose.yaml` for the published image and keep `compose.dev.yml` for local builds. Remove the obsolete Compose file.
+
 ## v0.3.2-dev
 
 - Inherit Docker's target architecture when cross-building images.

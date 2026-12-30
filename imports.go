@@ -22,11 +22,6 @@ func (a *App) saveOriginal(job *Job) error {
 	}
 	defer source.Close()
 	h := sha256.New()
-	if _, err = io.Copy(h, source); err != nil {
-		return err
-	}
-	digest := hex.EncodeToString(h.Sum(nil))
-	source.Seek(0, 0)
 	if err = os.MkdirAll(a.cfg.Audio.Directory, 0755); err != nil {
 		return fmt.Errorf("create sounds directory: %w", err)
 	}
@@ -41,7 +36,7 @@ func (a *App) saveOriginal(job *Job) error {
 		return fmt.Errorf("write sounds directory: %w", err)
 	}
 	defer root.Remove(tmp)
-	if _, err = io.Copy(out, source); err == nil {
+	if _, err = io.Copy(io.MultiWriter(out, h), source); err == nil {
 		err = out.Sync()
 	}
 	closeErr := out.Close()
@@ -51,6 +46,7 @@ func (a *App) saveOriginal(job *Job) error {
 	if err != nil {
 		return err
 	}
+	digest := hex.EncodeToString(h.Sum(nil))
 	base := filenameID(job.Label)
 	if len(base) > 48 {
 		base = base[:48]
@@ -111,7 +107,6 @@ func (a *App) saveOriginal(job *Job) error {
 		}
 		return err
 	}
-	os.Remove(job.originalPath)
-	job.originalPath = ""
+	job.discardOriginal()
 	return nil
 }

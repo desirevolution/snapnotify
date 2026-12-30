@@ -304,3 +304,33 @@ func TestURLSaveDoesNotCarryOverToNextRequest(t *testing.T) {
 		t.Fatal("temporary URL request persisted a file")
 	}
 }
+
+func TestConcurrentSavedImportsReserveQueueSlot(t *testing.T) {
+	a := apiApp(t) // A single queue slot, with no worker draining it.
+	start := make(chan struct{})
+	results := make(chan int, 2)
+	for _, name := range []string{"first.wav", "second.wav"} {
+		body, ct := uploaded(t, name, wave(48000, 1, 200))
+		go func() {
+			<-start
+			results <- call(a, "POST", "/play-file", body, ct).Code
+		}()
+	}
+	close(start)
+	codes := map[int]int{}
+	for range 2 {
+		codes[<-results]++
+	}
+	if codes[202] != 1 || codes[429] != 1 {
+		t.Fatalf("unexpected admission results: %v", codes)
+	}
+	drainJob(a)
+	files, err := os.ReadDir(a.cfg.Audio.Directory)
+	if err != nil || len(files) != 2 {
+		t.Fatalf("expected exactly one saved import: %v, %v", files, err)
+	}
+	entries, err := os.ReadDir(a.tempDir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("temporary files leaked: %v, %v", entries, err)
+	}
+}

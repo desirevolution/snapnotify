@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -166,70 +165,7 @@ func (a *App) handler() http.Handler {
 			return
 		}
 		defer a.release()
-		r.Body = http.MaxBytesReader(w, r.Body, a.cfg.maxBytes()+(64<<10))
-		reader, err := r.MultipartReader()
-		if err != nil {
-			fail(w, apiError{400, "expected multipart form with file field"})
-			return
-		}
-		var job Job
-		seen := false
-		save, saveSeen := false, false
-		for {
-			part, e := reader.NextPart()
-			if e == io.EOF {
-				break
-			}
-			if e != nil {
-				err = e
-				break
-			}
-			switch part.FormName() {
-			case "file":
-				if seen {
-					err = apiError{400, "send exactly one file field"}
-					part.Close()
-					break
-				}
-				seen = true
-				// Keep the source until all fields are read: save may follow file.
-				job, err = a.prepareInput(r.Context(), part, filepath.Base(part.FileName()), true)
-			case "save":
-				if saveSeen || part.FileName() != "" {
-					err = apiError{400, "send at most one boolean save field"}
-					part.Close()
-					break
-				}
-				saveSeen = true
-				value, e := io.ReadAll(io.LimitReader(part, 17))
-				if e != nil {
-					err = e
-					break
-				}
-				if string(value) != "true" && string(value) != "false" {
-					err = apiError{400, "save must be true or false"}
-					break
-				}
-				save = string(value) == "true"
-			default:
-				err = apiError{400, "expected file and optional save fields"}
-			}
-			part.Close()
-			if err != nil {
-				break
-			}
-		}
-
-		if !seen && err == nil {
-			err = apiError{400, "file field missing"}
-		}
-		if err == nil && save && !a.cfg.Audio.ScanDirectory {
-			err = apiError{400, "saving requires audio.scan_directory: true"}
-		}
-		if err == nil && !save {
-			os.Remove(job.originalPath)
-			job.originalPath = ""
-		}
+		job, err := a.prepareUpload(w, r)
 		accepted(w, r, job, err)
 	})
 	assets, _ := fs.Sub(webFS, "web")
@@ -254,4 +190,64 @@ func (a *App) handler() http.Handler {
 		}
 		m.ServeHTTP(w, r)
 	})
+}
+
+func (a *App) prepareUpload(w http.ResponseWriter, r *http.Request) (Job, error) {
+	r.Body = http.MaxBytesReader(w, r.Body, a.cfg.maxBytes()+(64<<10))
+	reader, err := r.MultipartReader()
+	if err != nil {
+		return Job{}, apiError{400, "expected multipart form with file field"}
+	}
+	var job Job
+	seen, saveSeen, save := false, false, false
+	for {
+		part, err := reader.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return job, err
+		}
+		switch part.FormName() {
+		case "file":
+			if seen {
+				return job, apiError{400, "send exactly one file field"}
+			}
+			seen = true
+			// Keep the source until all fields are read: save may follow file.
+			job, err = a.prepareInput(r.Context(), part, filepath.Base(part.FileName()), true)
+			if err != nil {
+				return job, err
+			}
+		case "save":
+			if saveSeen || part.FileName() != "" {
+				return job, apiError{400, "send at most one boolean save field"}
+			}
+			saveSeen = true
+			value, err := io.ReadAll(io.LimitReader(part, 17))
+			if err != nil {
+				return job, err
+			}
+			if string(value) != "true" && string(value) != "false" {
+				return job, apiError{400, "save must be true or false"}
+			}
+			save = string(value) == "true"
+		default:
+			return job, apiError{400, "expected file and optional save fields"}
+		}
+		if err := part.Close(); err != nil {
+			return job, err
+		}
+	}
+
+	if !seen {
+		return job, apiError{400, "file field missing"}
+	}
+	if save && !a.cfg.Audio.ScanDirectory {
+		return job, apiError{400, "saving requires audio.scan_directory: true"}
+	}
+	if !save {
+		job.discardOriginal()
+	}
+	return job, nil
 }
