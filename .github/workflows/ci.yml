@@ -25,11 +25,14 @@ jobs:
         run: |
           go mod tidy
           git diff --exit-code -- go.mod go.sum
-      - name: Cross-build Linux binaries without CGO
+      - name: Check embedded JavaScript
+        run: node --check web/app.js
+      - name: Package and verify Linux release archives
+        env:
+          VERSION: v0.0.0-ci
         run: |
-          for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "dist/snapnotify-linux-$arch" .
-          done
+          sh scripts/package.sh
+          sh scripts/check-package.sh
       - uses: docker/setup-qemu-action@v4.4.0
       - uses: docker/setup-buildx-action@v4.4.1
       - name: Check Docker image
