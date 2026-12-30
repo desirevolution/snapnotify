@@ -300,7 +300,19 @@ CGO_ENABLED=0 go build -trimpath -o dist/snapnotify .
 
 Tests cover decoding, limits, HTTP, MQTT and playback control with local TCP test peers. An optional UI smoke test is in `scripts/ui-smoke.cjs` and requires JSDOM. Dependency licenses are in `THIRD_PARTY_NOTICES.txt`.
 
-To publish, create a version such as `v0.3.0` under **GitHub → Releases** and select **Publish release**. The workflow builds a Linux amd64/arm64 container image and binary archives with SHA-256 checksums. It pushes the image to GHCR and attaches binaries to the published release. Stable releases update `latest`; prereleases do not. Tag pushes alone do not publish.
+To build and test the release archives locally (Linux, Go and Python 3; no Docker required):
+
+```sh
+export VERSION=v0.4.0-rc.1
+sh scripts/package.sh
+sh scripts/check-package.sh
+```
+
+The check verifies archive contents and SHA-256 checksums, runs the native binary's version and healthcheck commands, and tests embedded assets, a notification failure against a local test peer, and SIGTERM cleanup. Only the native architecture is executed locally; both Linux amd64 and arm64 archives are built. CI also checks both Docker image platforms.
+
+Before publishing a stable version, test actual Snapcast playback and restoration (including short clips, cancellation and shutdown), optional MPD resume, MQTT live/retained messages and availability with your broker's ACLs, and Docker Compose on the target architecture. Verify the default tmpfs is appropriate for the device and configured limits. A prerelease tag is recommended first so the stable `latest` image remains unchanged.
+
+To publish, create a version such as `v0.4.0-rc.1` under **GitHub → Releases** and select **Publish release**. The workflow builds a Linux amd64/arm64 container image and binary archives with SHA-256 checksums. It pushes the image to GHCR and attaches binaries to the published release. Stable releases update `latest`; prereleases do not. Tag pushes alone do not publish.
 
 The workflow uses `GITHUB_TOKEN`. Enable package publishing and make the GHCR package public for unauthenticated image pulls. Normal CI runs on branch pushes and pull requests without publishing.
 

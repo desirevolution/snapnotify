@@ -46,3 +46,10 @@ The longer MP3 runs overlap (baseline 1.918–2.147 ms, R3 1.863–2.129 ms). Th
 - Keep existing default queue, duration, input size and tmpfs settings. Default conservative temporary-file capacity is about 545 MiB against 768 MiB configured tmpfs. For low-memory systems see README.md for an optional 163 MiB workload profile.
 - Do not add a PCM cache. The tested notification preparation times are small compared with the configured 500 ms initial switching/buffer interval; cache invalidation and resident memory would add complexity. Revisit only with measurements from the target hardware.
 - Real Snapcast/MPD and Raspberry Pi measurements remain open. No audio transport or playback timing was changed.
+
+
+## R6 release-check follow-up
+
+With the same toolchain, one 500 ms benchmark run per workload (one CPU, shared Linux amd64 host) confirmed that the local decoding and catalog paths still run with the same allocation profile as R3: 58 allocations and 234,816 B/op for 1-second 48 kHz WAV, 40 allocations and 182,552 B/op for the MP3 fixture, and 2,558 allocations and 271,068 B/op for 500 catalog entries. These are smoke measurements, not statistically controlled R3-to-R6 latency comparisons.
+
+The actual packaged amd64 service reported approximately 10.7–11.3 MiB RSS after one small notification failed against a local Snapcast test peer. This is a process snapshot, excludes tmpfs usage, and is not peak RSS under load. Keep the existing 768 MiB tmpfs and optional low-memory profile; no cache or additional runtime service was introduced. ARM64 and real sustained playback resource measurements remain open.

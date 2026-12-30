@@ -133,15 +133,17 @@ func (c Config) validate() error {
 		if err != nil || (u.Scheme != "tcp" && u.Scheme != "ssl") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" {
 			return errors.New("mqtt.broker must be tcp://host:port or ssl://host:port; use username/password fields")
 		}
-		if c.MQTT.ClientID == "" || c.MQTT.Topic == "" {
-			return errors.New("mqtt.client_id and mqtt.topic required")
+		if c.MQTT.ClientID == "" || len(c.MQTT.ClientID) > 65535 || !utf8.ValidString(c.MQTT.ClientID) || strings.ContainsRune(c.MQTT.ClientID, 0) {
+			return errors.New("mqtt.client_id must be a non-empty MQTT UTF-8 string")
+		}
+		if !topicFilter(c.MQTT.Topic) {
+			return errors.New("mqtt.topic must be a valid MQTT topic filter")
 		}
 		availability, events := c.mqttTopics()
 		if !concreteTopic(availability) || !concreteTopic(events) || availability == events ||
 			availability == c.MQTT.Topic || events == c.MQTT.Topic {
 			return errors.New("MQTT availability and event topics must be distinct concrete topics, different from mqtt.topic")
 		}
-
 	}
 	return nil
 }
@@ -174,4 +176,18 @@ func (c Config) mqttTopics() (availability, events string) {
 
 func concreteTopic(topic string) bool {
 	return topic != "" && len(topic) <= 65535 && utf8.ValidString(topic) && !strings.ContainsAny(topic, "+#\x00")
+}
+
+// MQTT wildcards must occupy a complete level; # is only valid at the end.
+func topicFilter(topic string) bool {
+	if topic == "" || len(topic) > 65535 || !utf8.ValidString(topic) || strings.ContainsRune(topic, 0) {
+		return false
+	}
+	levels := strings.Split(topic, "/")
+	for i, level := range levels {
+		if strings.ContainsAny(level, "+#") && level != "+" && !(level == "#" && i == len(levels)-1) {
+			return false
+		}
+	}
+	return true
 }

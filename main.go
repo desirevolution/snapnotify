@@ -64,15 +64,15 @@ func runMain() error {
 	if err != nil {
 		return err
 	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(signals)
 	done := make(chan struct{})
 	go a.run(done)
 	mqttClient := a.startMQTT()
 	server := &http.Server{Handler: a.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: time.Duration(cfg.Limits.DownloadTimeoutSeconds+60) * time.Second, WriteTimeout: time.Duration(cfg.Limits.DownloadTimeoutSeconds+120) * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
 	errors := make(chan error, 1)
 	go func() { errors <- server.Serve(listener) }()
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(signals)
 	slog.Info("snapnotify listening", "address", listener.Addr(), "version", version)
 	select {
 	case <-signals:

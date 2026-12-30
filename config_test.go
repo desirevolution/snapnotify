@@ -76,3 +76,25 @@ func TestMQTTOutputTopics(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMQTTInputTopicValidation(t *testing.T) {
+	c := defaultConfig()
+	c.MQTT.Enabled = true
+	c.MQTT.Broker = "tcp://localhost:1883"
+	for _, topic := range []string{"", "home/#/play", "home/play+", "home/#x", "home/\x00", string([]byte{0xff})} {
+		c.MQTT.Topic = topic
+		if err := c.validate(); err == nil {
+			t.Fatalf("invalid MQTT topic accepted: %q", topic)
+		}
+	}
+	for _, topic := range []string{"home/+/play", "home/#", "#", "notifications/play"} {
+		c.MQTT.Topic = topic
+		if err := c.validate(); err != nil {
+			t.Fatalf("valid MQTT topic rejected: %q: %v", topic, err)
+		}
+	}
+	c.MQTT.ClientID = "bad\x00id"
+	if c.validate() == nil {
+		t.Fatal("invalid MQTT client ID accepted")
+	}
+}

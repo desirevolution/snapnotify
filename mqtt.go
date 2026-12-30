@@ -85,7 +85,7 @@ func (a *App) startMQTT() mqtt.Client {
 		a.setMQTTState("connected")
 	})
 	c := mqtt.NewClient(opts)
-	go func() { c.Connect() }()
+	c.Connect()
 	go func() {
 		for {
 			select {
@@ -155,5 +155,5 @@ func (a *App) stopMQTT(c mqtt.Client) {
 			slog.Warn("MQTT offline publication failed")
 		}
 	}
-	c.Disconnect(0)
+	c.Disconnect(500)
 }

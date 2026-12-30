@@ -1,5 +1,13 @@
 # Changelog
 
+## R6 (release candidate)
+
+- Repair native release packaging after the Compose rename and include the project license. Stage archives, validate version strings, checksum only the current release, and verify archive contents plus native service startup and SIGTERM cleanup in CI.
+- Preserve HTTP 413 for oversized JSON, reject truncated multipart options and incomplete uploads, and report interrupted upstream downloads as gateway errors.
+- Reject mapped non-regular audio files without a blocking FIFO open. Bound deduplication reads to same-size candidates and cancel save copies on shutdown.
+- Validate MQTT topic filters before connecting, register shutdown signals before starting workers, and give MQTT disconnect a short graceful timeout.
+- No new runtime dependencies, configuration migration or feature expansion. Real Snapcast, MQTT and Docker acceptance tests remain necessary.
+
 ## R5 (unreleased)
 
 - Reorganize the responsive dashboard around playback, queue capacity, default volume, sound triggers, and recent notifications.

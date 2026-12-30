@@ -7,3 +7,6 @@ config.yaml
 *.zip
 testdata
 *_test.go
+scripts
+*.patch
+coverage.out

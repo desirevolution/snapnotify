@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 )
 
 // Called after validation and queue admission, under the producer lock. Publish
@@ -36,7 +37,8 @@ func (a *App) saveOriginal(job *Job) error {
 		return fmt.Errorf("write sounds directory: %w", err)
 	}
 	defer root.Remove(tmp)
-	if _, err = io.Copy(io.MultiWriter(out, h), source); err == nil {
+	size, err := io.Copy(io.MultiWriter(out, h), &contextReader{a.ctx, source})
+	if err == nil {
 		err = out.Sync()
 	}
 	closeErr := out.Close()
@@ -55,6 +57,9 @@ func (a *App) saveOriginal(job *Job) error {
 	created := false
 	for _, length := range []int{12, 24, 40, 64} {
 		candidate := base + "-" + digest[:length] + job.originalExtension
+		if err = a.ctx.Err(); err != nil {
+			return err
+		}
 		err = root.Link(tmp, candidate)
 		if err == nil {
 			filename = candidate
@@ -68,20 +73,29 @@ func (a *App) saveOriginal(job *Job) error {
 		if e != nil {
 			return e
 		}
-		if !info.Mode().IsRegular() {
+		if !info.Mode().IsRegular() || info.Size() != size {
 			continue
 		}
-		existing, e := root.Open(candidate)
+		existing, e := root.OpenFile(candidate, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if e != nil {
 			return e
 		}
+		info, e = existing.Stat()
+		if e != nil {
+			existing.Close()
+			return e
+		}
+		if !info.Mode().IsRegular() || info.Size() != size {
+			existing.Close()
+			continue
+		}
 		hash := sha256.New()
-		_, e = io.Copy(hash, existing)
+		n, e := io.Copy(hash, io.LimitReader(&contextReader{a.ctx, existing}, size+1))
 		existing.Close()
 		if e != nil {
 			return e
 		}
-		if strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), digest) {
+		if n == size && strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), digest) {
 			filename = candidate
 			break
 		}

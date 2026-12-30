@@ -36,7 +36,7 @@ func fail(w http.ResponseWriter, err error) {
 	if errors.As(err, &api) {
 		code, message = api.Code, api.Message
 	} else if errors.As(err, &tooLarge) {
-		code, message = 413, "file size limit exceeded"
+		code, message = 413, "request size limit exceeded"
 	} else {
 		slog.Error("request failed", "error", err)
 	}
@@ -195,6 +195,9 @@ func (a *App) handler() http.Handler {
 		}
 		defer a.release()
 		job, err := a.prepareUpload(w, r)
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			err = apiError{400, "incomplete multipart request"}
+		}
 		accepted(w, r, job, err)
 	})
 	assets, _ := fs.Sub(webFS, "web")
@@ -237,7 +240,11 @@ func (a *App) prepareUpload(w http.ResponseWriter, r *http.Request) (Job, error)
 			break
 		}
 		if err != nil {
-			return job, err
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				return job, tooLarge
+			}
+			return job, apiError{400, "invalid multipart request"}
 		}
 		switch part.FormName() {
 		case "file":
@@ -272,8 +279,10 @@ func (a *App) prepareUpload(w http.ResponseWriter, r *http.Request) (Job, error)
 			if err != nil {
 				return job, err
 			}
+			// LimitReader returns EOF at its limit, not an overflow error.
+			// Reject a filled buffer rather than parsing a truncated value.
 			n, err := strconv.Atoi(string(value))
-			if err != nil {
+			if len(value) >= 17 || err != nil {
 				return job, apiError{400, field + " must be an integer"}
 			}
 			if field == "volume" {

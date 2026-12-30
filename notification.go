@@ -68,24 +68,26 @@ func parseTrigger(payload []byte) (Trigger, error) {
 }
 
 func decodeRequestJSON(r io.Reader, dst any, optional bool) error {
-	d := json.NewDecoder(r)
-	var raw json.RawMessage
-	if err := d.Decode(&raw); err != nil {
-		if optional && err == io.EOF {
-			return nil
-		}
-		return apiError{400, "invalid JSON request"}
+	// All callers bound the input before decoding. Reading it once also
+	// preserves MaxBytesReader's explicit error instead of masking it as 400.
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
 	}
-	if len(raw) == 0 || raw[0] != '{' {
+	data = bytes.TrimSpace(data)
+	if optional && len(data) == 0 {
+		return nil
+	}
+	if len(data) == 0 || data[0] != '{' {
 		return apiError{400, "expected one JSON object"}
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if err := d.Decode(dst); err != nil {
+		return apiError{400, "invalid JSON request"}
 	}
 	if err := d.Decode(new(any)); err != io.EOF {
 		return apiError{400, "expected one JSON object"}
-	}
-	object := json.NewDecoder(bytes.NewReader(raw))
-	object.DisallowUnknownFields()
-	if err := object.Decode(dst); err != nil {
-		return apiError{400, "invalid JSON request"}
 	}
 	return nil
 }

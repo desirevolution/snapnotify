@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gopxl/beep/v2"
@@ -72,7 +73,9 @@ func (a *App) local(ctx context.Context, id string) (Job, error) {
 		return Job{}, err
 	}
 	defer root.Close()
-	f, err := root.Open(name)
+	// A manually configured FIFO can otherwise block open indefinitely,
+	// before the regular-file check and even during service shutdown.
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return Job{}, fmt.Errorf("sound file unavailable: %w", err)
 	}
@@ -82,7 +85,7 @@ func (a *App) local(ctx context.Context, id string) (Job, error) {
 		return Job{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return Job{}, errors.New("sound must be a regular file")
+		return Job{}, apiError{422, "sound must be a regular file"}
 	}
 	if info.Size() > a.cfg.maxBytes() {
 		return Job{}, apiError{413, "file size limit exceeded"}
@@ -388,5 +391,22 @@ func (a *App) fromURL(ctx context.Context, raw string, save bool) (Job, error) {
 		return Job{}, apiError{413, "file size limit exceeded"}
 	}
 	label := u.Hostname() + "/" + filepath.Base(strings.TrimSuffix(u.Path, "/"))
-	return a.prepareInput(ctx, resp.Body, label, save)
+	job, err := a.prepareInput(ctx, downloadReader{resp.Body}, label, save)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		job.cleanup()
+		return Job{}, apiError{502, "audio download or preparation timed out"}
+	}
+	return job, err
+}
+
+// Preserve upstream read failures as gateway errors; disk errors are still
+// handled by the normal preparation/error path.
+type downloadReader struct{ io.Reader }
+
+func (r downloadReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		return n, apiError{502, "audio download interrupted"}
+	}
+	return n, err
 }

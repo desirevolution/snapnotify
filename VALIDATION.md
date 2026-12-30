@@ -1,3 +1,19 @@
+# Validation of R6
+
+Baseline: R5. Tested locally on Linux amd64 with Go 1.27.5.
+
+- Formatting, `go vet ./...`, `go test -race -count=1 -cover ./...`: passed (69 top-level tests, 82.3% statement coverage).
+- New regression tests cover oversized JSON, malformed and truncated multipart input, interrupted remote downloads, invalid MQTT topic filters/client IDs, a mapped FIFO, equal-size saved-file collisions and cancelled import cleanup. Selected new cases repeated five times under the race detector.
+- `go mod tidy`: no changes to go.mod or go.sum; `go mod verify`: passed.
+- JavaScript syntax and expanded JSDOM UI smoke test passed. Frontend assets are unchanged from R5.
+- CI and release workflow syntax validated with actionlint v1.7.12. Compose YAML variants parse and match except the image/build choice. Dockerfile runtime/base image and Compose settings are unchanged.
+- Release archive packaging and verification passed for Linux amd64 and arm64 using both `v0.4.0-rc.1` and `v0.0.0-ci`. Verified exact-version checksums despite older archives in dist, rejected invalid version inputs, and executed native amd64 package smoke tests: version, health, embedded assets, configured sound discovery, failed playback against a local test peer, no leaked staged files, SIGTERM exit and temp directory cleanup.
+- Resource smoke check: approximately 10.7–11.3 MiB Linux amd64 process RSS after a small failed notification; no peak-load claim. Allocation benchmarks retained the R3 profile (see PERFORMANCE.md).
+
+Not exercised: actual Snapcast/MPD clients and audible playback, real MQTT broker, native arm64 execution, real Docker/Compose build and runtime (Docker unavailable), GitHub Actions execution, and GHCR publishing. Local candidate version v0.4.0-rc.1 is proposed, not published. CI and Docker currently use the existing Go 1.27.3 pin; local validation used 1.27.5.
+
+## Previous validation (R5)
+
 # Validation of R5
 
 Baseline: R4. Tested locally on Linux amd64 with Go 1.27.5.

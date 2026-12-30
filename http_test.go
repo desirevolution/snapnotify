@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -334,5 +335,52 @@ func TestClearQueuePreservesActiveJob(t *testing.T) {
 	}
 	if w := call(a, "DELETE", "/api/queue", "", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"removed":0`) {
 		t.Fatal("empty clear not idempotent")
+	}
+}
+
+func TestOversizedJSONAndTruncatedMultipartFields(t *testing.T) {
+	a := apiApp(t)
+	for _, raw := range []string{
+		`{"volume":0}` + strings.Repeat(" ", maxTriggerBytes),
+		strings.Repeat(" ", maxTriggerBytes+1),
+		`{"volume":` + strings.Repeat("0", maxTriggerBytes) + `}`,
+	} {
+		if w := call(a, "POST", "/play/gong", raw, "application/json"); w.Code != 413 {
+			t.Fatalf("oversized JSON: %d %s", w.Code, w.Body)
+		}
+	}
+	for _, field := range []string{"volume", "maxAgeMs"} {
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		part, _ := writer.CreateFormFile("file", "gong.wav")
+		part.Write(wave(48000, 1, 960))
+		writer.WriteField(field, strings.Repeat("0", 17)+"invalid")
+		writer.Close()
+		if w := call(a, "POST", "/play-file", body.String(), writer.FormDataContentType()); w.Code != 400 {
+			t.Fatalf("truncated field accepted: %s (%d %s)", field, w.Code, w.Body)
+		}
+		// Remove the final multipart boundary so the input ends unexpectedly.
+		if w := call(a, "POST", "/play-file", body.String()[:body.Len()-len(writer.Boundary())-8], writer.FormDataContentType()); w.Code != 400 {
+			t.Fatalf("truncated multipart: %d %s", w.Code, w.Body)
+		}
+	}
+	if entries, _ := os.ReadDir(a.tempDir); len(entries) != 0 || len(a.jobs) != 0 {
+		t.Fatal("invalid options left temporary files or jobs")
+	}
+}
+
+func TestInterruptedDownloadReturnsGatewayError(t *testing.T) {
+	a := apiApp(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "2000")
+		w.Write(wave(48000, 1, 100))
+	}))
+	defer server.Close()
+	w := call(a, "POST", "/play-url", fmt.Sprintf(`{"url":%q}`, server.URL), "application/json")
+	if w.Code != 502 {
+		t.Fatalf("truncated upstream download: %d %s", w.Code, w.Body)
+	}
+	if entries, _ := os.ReadDir(a.tempDir); len(entries) != 0 || len(a.jobs) != 0 {
+		t.Fatal("interrupted download leaked temporary files or jobs")
 	}
 }

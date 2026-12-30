@@ -334,3 +334,43 @@ func TestConcurrentSavedImportsReserveQueueSlot(t *testing.T) {
 		t.Fatalf("temporary files leaked: %v, %v", entries, err)
 	}
 }
+
+func TestSaveCollisionWithEqualLengthDoesNotReuseDifferentContent(t *testing.T) {
+	a := apiApp(t)
+	data := wave(48000, 1, 100)
+	hash := sha256.Sum256(data)
+	name := "new-" + hex.EncodeToString(hash[:])[:12] + ".wav"
+	collision := bytes.Repeat([]byte{0xa5}, len(data))
+	path := filepath.Join(a.cfg.Audio.Directory, name)
+	if err := os.WriteFile(path, collision, 0600); err != nil {
+		t.Fatal(err)
+	}
+	body, ct := uploaded(t, "new.wav", data)
+	job := savedReply(t, call(a, "POST", "/play-file", body, ct))
+	drainJob(a)
+	if job.SavedSound.Filename == name {
+		t.Fatal("same-size different content was reused")
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, collision) {
+		t.Fatal("colliding file changed")
+	}
+}
+
+func TestCancelledSaveRemovesStagingFile(t *testing.T) {
+	a := apiApp(t)
+	job, err := a.prepareInput(context.Background(), bytes.NewReader(wave(48000, 1, 100)), "new.wav", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer job.cleanup()
+	ctx, cancel := context.WithCancel(context.Background())
+	a.ctx = ctx
+	cancel()
+	if err := a.saveOriginal(&job); err == nil {
+		t.Fatal("saved import after shutdown cancellation")
+	}
+	entries, err := os.ReadDir(a.cfg.Audio.Directory)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "gong.wav" {
+		t.Fatalf("cancelled save leaked storage: %v, %v", entries, err)
+	}
+}
