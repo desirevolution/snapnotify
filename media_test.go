@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -164,3 +165,146 @@ func TestFileSizeLimit(t *testing.T) {
 type zeroReader struct{}
 
 func (zeroReader) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+func TestDirectLocalDecodeMatchesUpload(t *testing.T) {
+	for _, name := range []string{"tone.wav", "tone.mp3", "tone.ogg", "mpeg-8000-1ch.mp3"} {
+		t.Run(name, func(t *testing.T) {
+			data := wave(48000, 2, 4800)
+			if name != "tone.wav" {
+				var err error
+				data, err = os.ReadFile(filepath.Join("testdata", name))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := defaultConfig()
+			cfg.Audio.Directory = t.TempDir()
+			cfg.Sounds = map[string]string{"tone": name}
+			a := newApp(context.Background(), cfg, t.TempDir())
+			path := filepath.Join(cfg.Audio.Directory, name)
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			local, err := a.local(context.Background(), "tone")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer local.cleanup()
+			// A prepared job owns only its PCM file and must survive source deletion.
+			entries, err := os.ReadDir(a.tempDir)
+			if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "pcm-") {
+				t.Fatalf("unexpected temporary files: %v, %v", entries, err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			upload, err := a.prepare(context.Background(), bytes.NewReader(data), "tone")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer upload.cleanup()
+			got, err := os.ReadFile(local.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := os.ReadFile(upload.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) || local.DurationSeconds != upload.DurationSeconds {
+				t.Fatal("local and uploaded audio produced different PCM")
+			}
+		})
+	}
+}
+
+func TestDirectLocalLimitsAndUpdates(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Audio.Directory = t.TempDir()
+	cfg.Limits.MaxFileSizeMB = 1
+	cfg.Limits.MaxAudioDurationSeconds = 1
+	cfg.Sounds = map[string]string{"tone": "tone.wav"}
+	a := newApp(context.Background(), cfg, t.TempDir())
+	path := filepath.Join(cfg.Audio.Directory, "tone.wav")
+	for _, tc := range []struct {
+		name string
+		data []byte
+		code int
+	}{
+		{"empty", nil, 422},
+		{"oversize", make([]byte, (1<<20)+1), 413},
+		{"too-long", wave(48000, 2, 48001), 422},
+		{"invalid", []byte("not audio"), 422},
+		{"valid", wave(48000, 2, 4800), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, tc.data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			job, err := a.local(context.Background(), "tone")
+			if tc.code == 0 {
+				if err != nil || job.DurationSeconds != 0.1 {
+					t.Fatalf("updated local sound: %+v, %v", job, err)
+				}
+				job.cleanup()
+			} else if api, ok := err.(apiError); !ok || api.Code != tc.code {
+				t.Fatalf("want HTTP %d, got %v", tc.code, err)
+			}
+			entries, err := os.ReadDir(a.tempDir)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("temporary files leaked: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestQuantizePCMMatchesOriginal(t *testing.T) {
+	check := func(v float64) {
+		t.Helper()
+		clamped := math.Max(-1, math.Min(1, v))
+		want := int16(math.Round(clamped * 32767))
+		if clamped <= -1 {
+			want = -32768
+		}
+		if got := quantizePCM(v); got != want {
+			t.Fatalf("sample %g: got %d, want %d", v, got, want)
+		}
+	}
+	for i := -32768; i <= 32767; i++ {
+		check(float64(i) / 32768)
+		tie := (float64(i) + 0.5) / 32767
+		check(tie)
+		check(math.Nextafter(tie, math.Inf(1)))
+		check(math.Nextafter(tie, math.Inf(-1)))
+	}
+	for _, v := range []float64{-100, -1.5, -1, 0, 1, 1.5, 100} {
+		check(v)
+	}
+}
+
+func TestWAVChunkBounds(t *testing.T) {
+	// A tiny file must not cause a decoder allocation based on this length.
+	for _, name := range []string{"fmt ", "JUNK", "data"} {
+		t.Run(name, func(t *testing.T) {
+			data := wave(48000, 2, 100)
+			if name == "data" {
+				binary.LittleEndian.PutUint32(data[40:44], 0x7ffffff0)
+			} else {
+				copy(data[12:16], name)
+				binary.LittleEndian.PutUint32(data[16:20], 0x7ffffff0)
+			}
+			_, _, err := decodeBytes(t, data, 1)
+			if err == nil || !strings.Contains(err.Error(), "WAV chunk exceeds file size") {
+				t.Fatalf("expected preflight rejection, got %v", err)
+			}
+		})
+	}
+	// A normal ancillary chunk (including odd-length padding) is still accepted.
+	data := wave(48000, 1, 100)
+	chunk := []byte{'J', 'U', 'N', 'K', 3, 0, 0, 0, 1, 2, 3, 0}
+	padded := append(append(append([]byte{}, data[:12]...), chunk...), data[12:]...)
+	binary.LittleEndian.PutUint32(padded[4:8], uint32(len(padded)-8))
+	if _, n, err := decodeBytes(t, padded, 1); err != nil || n != 100 {
+		t.Fatalf("valid padded chunk: %d frames, %v", n, err)
+	}
+}

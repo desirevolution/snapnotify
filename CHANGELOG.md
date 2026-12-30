@@ -1,5 +1,13 @@
 # Changelog
 
+## R3 (unreleased)
+
+- Decode local audio directly from the bounded source file, without staging encoded copies.
+- Reduce directory discovery filesystem calls and normalize each filename once per scan.
+- Reduce PCM conversion work while preserving identical rounding and clipping.
+- Reject WAV chunk sizes outside the input before invoking the decoder.
+- Add reproducible preparation and catalog benchmarks and memory sizing guidance. Keep the existing default limits and avoid a PCM cache.
+
 ## R1/R2 (unreleased)
 
 - Restore notification volumes after failed or unacknowledged volume changes, preserving detectable manual adjustments.

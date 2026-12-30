@@ -138,6 +138,19 @@ Calls without `save: true` remain temporary, independently of any previous reque
 
 Default limits are 20 queued notifications, 20 MiB per file, 120 seconds of audio and a 30-second URL preparation timeout. Files are decoded before entering the queue. Unsupported formats, including Ogg Opus, are rejected.
 
+### Temporary storage
+
+Prepared audio uses 48 kHz, stereo, 16-bit PCM (192,000 bytes per second). Local files are decoded directly from the opened source. URL downloads and uploads are staged in a temporary encoded file; saved originals are still validated before publication. PCM is retained only for accepted or in-progress notifications and removed after playback or failure. No decoded cache is maintained.
+
+For capacity planning, allow for the full queue, one active job and two simultaneous preparations. A conservative temporary-file estimate is:
+
+`(queue_size + 3) × max_audio_duration_seconds × 192000 + 2 × max_file_size_mb × 1048576` bytes.
+
+At the default limits this is about 545 MiB, before decoder heap, filesystem overhead and transient runtime allocations. Both Compose variants cap the temporary filesystem at 768 MiB. This is a capacity limit, and memory is consumed as pages are used. It is not a reservation or a process memory limit.
+
+On memory-constrained hosts a queue of 10, a maximum duration of 60 seconds and a maximum file size of 10 MiB imply about 163 MiB of temporary files at worst. For that profile, a 256 MiB temporary filesystem can be considered. Increase it when raising limits and leave memory for other services. Actual usage usually depends on the shorter, real notification durations.
+
+
 MPD is disabled unless an address is set:
 
 ```yaml

@@ -58,7 +58,8 @@ func (a *App) sounds() ([]Sound, error) {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
-		names := []string{}
+		type candidate struct{ name, base string }
+		names := make([]candidate, 0, len(entries))
 		counts := map[string]int{}
 		for _, entry := range entries {
 			name := entry.Name()
@@ -69,23 +70,19 @@ func (a *App) sounds() ([]Sound, error) {
 			if ext != ".mp3" && ext != ".wav" && ext != ".ogg" {
 				continue
 			}
-			info, err := entry.Info()
-			if err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					continue
-				}
-				return nil, err
-			}
-			if !info.Mode().IsRegular() {
+			// ReadDir already supplies the file type (including an lstat
+			// fallback on filesystems without directory-entry types).
+			if !entry.Type().IsRegular() {
 				continue
 			}
-			names = append(names, name)
-			counts[filenameID(name)]++
+			base := filenameID(name)
+			names = append(names, candidate{name, base})
+			counts[base]++
 		}
 		// os.ReadDir is sorted. Colliding file stems all receive suffixes, so a
 		// bare ID is never silently reassigned to a different file on collision.
-		for _, name := range names {
-			base := filenameID(name)
+		for _, file := range names {
+			name, base := file.name, file.base
 			id := base
 			if counts[base] > 1 || used[id] {
 				for n := 8; ; n += 4 {

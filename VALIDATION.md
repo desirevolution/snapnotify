@@ -1,4 +1,19 @@
-# Validation of R1/R2
+# Validation of R3
+
+Baseline: R1/R2. Tested locally on Linux amd64 with Go 1.27.5.
+
+- Formatting, `go vet ./...`, `go test -race -count=1 -cover ./...`: passed (51 top-level tests, 80.7% statement coverage).
+- Added tests for byte-identical PCM from direct local and staged inputs, local file/duration limits and cleanup, quantization equivalence, and rejection of malformed oversized WAV chunks.
+- Interleaved benchmarks and additional one-second runs for MP3 and resampling: see [PERFORMANCE.md](PERFORMANCE.md).
+- `go mod tidy`: no changes to go.mod or go.sum.
+- CGO-free builds for Linux amd64 and arm64: passed. Native amd64 version command passed.
+- `node --check web/app.js`: passed.
+
+Not exercised: actual Snapcast/MPD, audible playback, Raspberry Pi performance, native arm64 execution, Docker runtime and GHCR publication. Frontend and Compose settings are unchanged.
+
+## Previous validation (R1/R2)
+
+### Validation of R1/R2
 
 Source baseline: `498972c326801bab545b1540a000232bdf13f6cc`.
 

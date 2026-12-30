@@ -82,8 +82,31 @@ func (a *App) local(ctx context.Context, id string) (Job, error) {
 	if !info.Mode().IsRegular() {
 		return Job{}, errors.New("sound must be a regular file")
 	}
-	return a.prepare(ctx, f, id)
+	if info.Size() > a.cfg.maxBytes() {
+		return Job{}, apiError{413, "file size limit exceeded"}
+	}
+	if info.Size() == 0 {
+		return Job{}, apiError{422, "empty audio file"}
+	}
+	// Bound reads to the opened file's size. Local files already support
+	// seeking, so there is no need to copy the encoded input to /tmp.
+	input := audioSection{io.NewSectionReader(f, 0, info.Size())}
+	job, err := a.preparePCM(ctx, input, id)
+	if err != nil {
+		return Job{}, err
+	}
+	current, err := f.Stat()
+	if err != nil || current.Size() != info.Size() || !current.ModTime().Equal(info.ModTime()) {
+		job.cleanup()
+		return Job{}, apiError{422, "sound file changed during preparation"}
+	}
+	return job, nil
 }
+
+// The caller owns the local file; decoders may close their input.
+type audioSection struct{ *io.SectionReader }
+
+func (audioSection) Close() error { return nil }
 
 func (a *App) prepare(ctx context.Context, source io.Reader, label string) (job Job, err error) {
 	return a.prepareInput(ctx, source, label, false)
@@ -113,33 +136,19 @@ func (a *App) prepareInput(ctx context.Context, source io.Reader, label string, 
 	if _, err = input.Seek(0, 0); err != nil {
 		return job, err
 	}
-	header := make([]byte, 12)
-	io.ReadFull(input, header)
-	if _, err = input.Seek(0, 0); err != nil {
-		return job, err
-	}
-	ext := ".mp3"
-	if bytes.Equal(header[:4], []byte("RIFF")) {
-		ext = ".wav"
-	}
-	if bytes.Equal(header[:4], []byte("OggS")) {
-		ext = ".ogg"
-	}
-	output, err := os.CreateTemp(a.tempDir, "pcm-*")
-	if err != nil {
-		return job, err
-	}
-	defer func() {
-		output.Close()
+	// Only saved originals need their detected extension. All formats
+	// are independently validated by decodePCM.
+	var ext string
+	if keepOriginal {
+		ext, err = audioExtension(input)
 		if err != nil {
-			os.Remove(output.Name())
+			return job, apiError{422, err.Error()}
 		}
-	}()
-	frames, err := decodePCM(ctx, input, output, a.cfg.Limits.MaxAudioDurationSeconds)
-	if err != nil {
-		return job, apiError{422, err.Error()}
 	}
-	job = Job{ID: newID(), Label: label, DurationSeconds: float64(frames) / sampleRate, Path: output.Name()}
+	job, err = a.preparePCM(ctx, input, label)
+	if err != nil {
+		return job, err
+	}
 	if keepOriginal {
 		job.originalPath = input.Name()
 		job.originalExtension = ext
@@ -147,16 +156,105 @@ func (a *App) prepareInput(ctx context.Context, source io.Reader, label string, 
 	return job, nil
 }
 
+func (a *App) preparePCM(ctx context.Context, input io.ReadSeekCloser, label string) (job Job, err error) {
+	output, err := os.CreateTemp(a.tempDir, "pcm-*")
+	if err != nil {
+		return job, err
+	}
+	defer func() {
+		if err != nil {
+			os.Remove(output.Name())
+		}
+	}()
+	frames, decodeErr := decodePCM(ctx, input, output, a.cfg.Limits.MaxAudioDurationSeconds)
+	closeErr := output.Close()
+	if decodeErr != nil {
+		return job, apiError{422, decodeErr.Error()}
+	}
+	if closeErr != nil {
+		return job, closeErr
+	}
+	return Job{ID: newID(), Label: label, DurationSeconds: float64(frames) / sampleRate, Path: output.Name()}, nil
+}
+
+// Detect the format from content, then rewind for the decoder.
+func audioExtension(input io.ReadSeeker) (string, error) {
+	var header [12]byte
+	n, _ := io.ReadFull(input, header[:])
+	if _, err := input.Seek(0, 0); err != nil {
+		return "", err
+	}
+	switch {
+	case n >= 12 && bytes.Equal(header[:4], []byte("RIFF")) && bytes.Equal(header[8:12], []byte("WAVE")):
+		return ".wav", nil
+	case n >= 4 && bytes.Equal(header[:4], []byte("OggS")):
+		return ".ogg", nil
+	case n >= 3 && (bytes.Equal(header[:3], []byte("ID3")) || header[0] == 0xff && header[1]&0xe0 == 0xe0):
+		return ".mp3", nil
+	default:
+		return "", errors.New("unsupported audio: use MP3, PCM-WAV or Ogg Vorbis (not Opus)")
+	}
+}
+
+// The WAV decoder allocates buffers using declared chunk sizes. Reject
+// chunks outside the real input before passing untrusted data to it.
+// The audio payload itself is never read by this check.
+func validateWAVChunks(ctx context.Context, input io.ReadSeeker) error {
+	size, err := input.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	if size < 12 {
+		return errors.New("truncated WAV header")
+	}
+	var header [8]byte
+	for offset := int64(12); offset <= size-int64(len(header)); {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := input.Seek(offset, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := io.ReadFull(input, header[:]); err != nil {
+			return err
+		}
+		length := int64(binary.LittleEndian.Uint32(header[4:]))
+		payload := offset + int64(len(header))
+		if length > size-payload {
+			return errors.New("WAV chunk exceeds file size")
+		}
+		switch string(header[:4]) {
+		case "fmt ":
+			if length < 16 || length%2 != 0 {
+				return errors.New("invalid WAV format chunk")
+			}
+			// The decoder reads exactly 40 bytes for WAVEFORMATEXTENSIBLE
+			// and does not skip extra bytes. Match its parsing boundaries.
+			var kind [2]byte
+			if _, err := io.ReadFull(input, kind[:]); err != nil {
+				return err
+			}
+			if binary.LittleEndian.Uint16(kind[:]) == 0xfffe && length != 40 {
+				return errors.New("invalid extensible WAV format chunk")
+			}
+		case "data":
+			_, err := input.Seek(0, io.SeekStart)
+			return err
+		}
+		offset = payload + length + length%2
+	}
+	return errors.New("WAV data chunk missing")
+}
+
 // Decode without importing beep/speaker: no Oto, ALSA, CGO or audio device.
-func decodePCM(ctx context.Context, input *os.File, out io.Writer, maxSeconds int) (frames int64, err error) {
+func decodePCM(ctx context.Context, input io.ReadSeekCloser, out io.Writer, maxSeconds int) (frames int64, err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			err = errors.New("audio decoder rejected malformed file")
 		}
 	}()
-	header := make([]byte, 12)
-	n, _ := io.ReadFull(input, header)
-	if _, err = input.Seek(0, 0); err != nil {
+	ext, err := audioExtension(input)
+	if err != nil {
 		return 0, err
 	}
 	var decoder interface {
@@ -164,15 +262,16 @@ func decodePCM(ctx context.Context, input *os.File, out io.Writer, maxSeconds in
 		Close() error
 	}
 	var format beep.Format
-	switch {
-	case n >= 12 && bytes.Equal(header[:4], []byte("RIFF")) && bytes.Equal(header[8:12], []byte("WAVE")):
+	switch ext {
+	case ".wav":
+		if err = validateWAVChunks(ctx, input); err != nil {
+			return 0, err
+		}
 		decoder, format, err = wav.Decode(input)
-	case n >= 4 && bytes.Equal(header[:4], []byte("OggS")):
+	case ".ogg":
 		decoder, format, err = vorbis.Decode(input)
-	case n >= 3 && (bytes.Equal(header[:3], []byte("ID3")) || header[0] == 0xff && header[1]&0xe0 == 0xe0):
+	case ".mp3":
 		decoder, format, err = decodeMP3(ctx, input)
-	default:
-		return 0, errors.New("unsupported audio: use MP3, PCM-WAV or Ogg Vorbis (not Opus)")
 	}
 	if err != nil {
 		return 0, fmt.Errorf("cannot decode audio: %w", err)
@@ -201,11 +300,7 @@ func decodePCM(ctx context.Context, input *os.File, out io.Writer, maxSeconds in
 				if math.IsNaN(v) || math.IsInf(v, 0) {
 					return frames, errors.New("invalid audio samples")
 				}
-				v = math.Max(-1, math.Min(1, v))
-				value := int16(math.Round(v * 32767))
-				if v <= -1 {
-					value = -32768
-				}
+				value := quantizePCM(v)
 				binary.LittleEndian.PutUint16(pcm[i*4+ch*2:], uint16(value))
 			}
 		}
@@ -227,6 +322,18 @@ func decodePCM(ctx context.Context, input *os.File, out io.Writer, maxSeconds in
 		return 0, errors.New("audio contains no samples")
 	}
 	return frames, nil
+}
+
+// Finite samples only. Keep the same asymmetric PCM endpoints and
+// rounding as the original conversion without two floating-point clamps.
+func quantizePCM(v float64) int16 {
+	if v <= -1 {
+		return -32768
+	}
+	if v >= 1 {
+		return 32767
+	}
+	return int16(math.Round(v * 32767))
 }
 
 type contextReader struct {
