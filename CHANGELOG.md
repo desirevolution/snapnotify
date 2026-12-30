@@ -1,5 +1,12 @@
 # Changelog
 
+## R5 (unreleased)
+
+- Reorganize the responsive dashboard around playback, queue capacity, default volume, sound triggers, and recent notifications.
+- Add local sound search and source filtering, manual refresh, playback option summary/reset, and history filters.
+- Make polling recover from unavailable settings and network failures, prevent duplicate in-flight triggers after list updates, and avoid applying stale status after mutations.
+- Add browser layout and UI regression tests. No backend API or runtime dependency changes.
+
 ## R4 (unreleased)
 
 - Add optional per-notification volume and queue expiration to HTTP and MQTT triggers, preserving plain sound IDs and the runtime global volume.

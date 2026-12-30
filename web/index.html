@@ -1,25 +1,95 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>snapnotify</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>snapnotify</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
 <body>
 <main>
-  <header><div class="brand"><span class="logo" aria-hidden="true">♫</span><div><h1>snapnotify</h1></div></div><span class="connection" id="connection">Connecting…</span></header>
-  <section class="player" aria-label="Playback status"><span class="pulse" id="pulse" aria-hidden="true"></span><div class="now"><span class="eyebrow" id="state">Idle</span><strong id="current">No playback</strong></div><div class="queue"><strong id="queued">0</strong><span>queued</span></div></section>
-  <div class="playback-actions"><button id="cancel-playback" type="button" class="secondary" disabled>Stop playback</button><button id="clear-queue" type="button" class="secondary" disabled>Clear queue</button><p class="feedback" id="playback-feedback" role="status"></p></div>
-  <section class="volume-control" aria-label="Notification volume"><form id="volume-form"><label for="volume">Notification volume <output id="volume-value" for="volume">60%</output></label><div class="volume-input"><input id="volume" type="range" min="0" max="100" step="1" value="60"><button type="submit">Apply</button></div><p class="hint">Applies to the next notification. Resets on restart.</p><p class="feedback" id="volume-feedback" role="status"></p></form></section>
-  <section class="card">
-    <details class="notification-options"><summary>Playback options</summary><div class="notification-fields"><label for="job-volume">Volume override (%)<input id="job-volume" type="number" min="0" max="100" step="1" placeholder="Default"></label><label for="job-max-age">Maximum wait (s)<input id="job-max-age" type="number" min="0" max="86400" step="1" placeholder="Unlimited"></label></div></details>
-    <div class="tabs" role="tablist" aria-label="Audio source">
-      <button id="tab-sounds" role="tab" aria-selected="true" aria-controls="sounds">Sounds</button>
-      <button id="tab-url" role="tab" aria-selected="false" aria-controls="url" tabindex="-1">URL</button>
-      <button id="tab-upload" role="tab" aria-selected="false" aria-controls="upload" tabindex="-1">Upload</button>
+  <header>
+    <div class="brand"><span class="logo" aria-hidden="true">♫</span><h1>snapnotify</h1></div>
+    <div class="connection-group"><span class="connection" id="connection" role="status">Connecting…</span><span id="mqtt" class="mqtt">MQTT …</span></div>
+  </header>
+  <div id="offline-banner" class="error-banner" role="status" hidden>Connection lost. Playback status may be outdated. Reconnecting automatically…</div>
+  <div class="dashboard">
+    <div class="left-column">
+      <section class="card player-card" aria-label="Playback status">
+        <h2>Playback</h2>
+        <div class="player">
+          <span class="pulse" id="pulse" aria-hidden="true"></span>
+          <div class="now"><span class="eyebrow" id="state" role="status">Connecting…</span><strong id="current">—</strong><small id="current-meta"></small></div>
+          <button id="cancel-playback" type="button" class="secondary" disabled>Stop</button>
+        </div>
+        <div class="queue-section">
+          <div class="section-title"><h3>Queue</h3><span><strong id="queued">0</strong><span id="queue-capacity"></span> waiting</span></div>
+          <progress id="queue-progress" aria-label="Queue capacity used" max="1" value="0" hidden></progress>
+          <div class="section-title"><small id="queue-note">Waiting notifications</small><button id="clear-queue" type="button" class="secondary" disabled>Clear queue</button></div>
+        </div>
+        <p class="feedback" id="playback-feedback" role="status"></p>
+        <form id="volume-form" class="volume-control">
+          <label for="volume">Default volume <output id="volume-value" for="volume">—</output></label>
+          <div class="volume-input"><input id="volume" type="range" min="0" max="100" step="1" value="60" disabled><button type="submit" class="secondary" disabled>Apply</button></div>
+          <p class="hint">Used for upcoming notifications. Resets on restart.</p>
+          <p class="feedback" id="volume-feedback" role="status"></p>
+        </form>
+      </section>
+
+      <section class="card source-card">
+        <div class="source-heading"><h2>Play a notification</h2></div>
+        <div class="tabs" role="tablist" aria-label="Audio source">
+          <button id="tab-sounds" role="tab" aria-selected="true" aria-controls="sounds">Local sounds</button>
+          <button id="tab-url" role="tab" aria-selected="false" aria-controls="url" tabindex="-1">URL</button>
+          <button id="tab-upload" role="tab" aria-selected="false" aria-controls="upload" tabindex="-1">Upload</button>
+        </div>
+        <details class="notification-options" id="notification-options">
+          <summary>Playback options <span id="options-summary">Default</span></summary>
+          <div class="notification-fields">
+            <label for="job-volume">Volume override (%)<input id="job-volume" type="number" min="0" max="100" step="1" placeholder="Default"></label>
+            <label for="job-max-age">Maximum wait (s)<input id="job-max-age" type="number" min="0" max="86400" step="1" placeholder="Unlimited"></label>
+          </div>
+          <div class="section-title"><small>Applies to all new triggers from this page.</small><button id="reset-options" class="secondary" type="button">Reset</button></div>
+        </details>
+
+        <div id="sounds" role="tabpanel" aria-labelledby="tab-sounds">
+          <div class="section-title"><label for="sound-search">Find a sound</label><button id="refresh-sounds" type="button" class="secondary">Refresh</button></div>
+          <input id="sound-search" type="search" placeholder="Search ID or filename" autocomplete="off">
+          <div class="section-title sound-toolbar"><span id="sound-count">Loading…</span><div class="filter-label"><label for="sound-source">Source</label><select id="sound-source"><option value="">All</option><option value="mapping">Configured</option><option value="directory">Discovered</option></select></div></div>
+          <p class="feedback" id="sounds-load-error" role="status"></p>
+          <div id="sound-list"><p class="empty">Loading sounds…</p></div>
+          <p class="feedback" id="sounds-feedback" role="status"></p>
+        </div>
+        <div id="url" role="tabpanel" aria-labelledby="tab-url" hidden>
+          <form id="url-form">
+            <label for="audio-url">Audio URL</label><input id="audio-url" type="url" placeholder="https://example.org/gong.mp3" required autocomplete="off" maxlength="4096">
+            <p class="hint" id="url-note">Direct HTTP or HTTPS audio file.</p>
+            <label class="save-option"><input id="save-url" type="checkbox" disabled> Save to local sounds</label>
+            <button class="primary" type="submit" disabled>Download &amp; play</button>
+          </form><p class="feedback" id="url-feedback" role="status"></p>
+        </div>
+        <div id="upload" role="tabpanel" aria-labelledby="tab-upload" hidden>
+          <form id="upload-form">
+            <label class="drop" id="drop" for="audio-file"><span aria-hidden="true" class="upload-symbol">↑</span><strong id="file-label">Choose a file or drop it here</strong><span>MP3 · WAV · Ogg Vorbis</span><input id="audio-file" type="file" accept=".mp3,.wav,.ogg,audio/mpeg,audio/wav,audio/ogg" required></label>
+            <p class="hint" id="upload-note">Uploaded files are deleted after playback.</p>
+            <label class="save-option"><input id="save-upload" type="checkbox" disabled> Save to local sounds</label>
+            <button class="primary" type="submit" disabled>Upload &amp; play</button>
+          </form><p class="feedback" id="upload-feedback" role="status"></p>
+        </div>
+        <p class="limits" id="limits"></p>
+      </section>
     </div>
-    <div id="sounds" role="tabpanel" aria-labelledby="tab-sounds"><div class="section-title"><h2>Local files</h2><span id="sound-count"></span></div><p class="hint">Configured and discovered sounds.</p><div id="sound-list"><p class="empty">Loading sounds…</p></div><p class="feedback" id="sounds-feedback" role="status"></p></div>
-    <div id="url" role="tabpanel" aria-labelledby="tab-url" hidden><h2>Play a URL</h2><p class="hint" id="url-note">Direct HTTP or HTTPS audio file.</p><form id="url-form"><label for="audio-url">Audio URL</label><input id="audio-url" type="url" placeholder="https://example.org/gong.mp3" required autocomplete="off" maxlength="4096"><label class="save-option"><input id="save-url" type="checkbox"> Save to local sounds</label><button class="primary" type="submit">Download & play <span aria-hidden="true">↗</span></button></form><p class="feedback" id="url-feedback" role="status"></p></div>
-    <div id="upload" role="tabpanel" aria-labelledby="tab-upload" hidden><h2>Upload a file</h2><p class="hint" id="upload-note">Uploaded files are deleted after playback.</p><form id="upload-form"><label class="drop" id="drop" for="audio-file"><span aria-hidden="true" class="upload-symbol">↑</span><strong id="file-label">Choose a file or drop it here</strong><span>MP3 · WAV · Ogg Vorbis</span><input id="audio-file" type="file" accept=".mp3,.wav,.ogg,audio/mpeg,audio/wav,audio/ogg" required></label><label class="save-option"><input id="save-upload" type="checkbox"> Save to local sounds</label><button class="primary" type="submit">Upload & play <span aria-hidden="true">↗</span></button></form><p class="feedback" id="upload-feedback" role="status"></p></div>
-  </section>
-  <p class="limits" id="limits"></p>
-  <section class="activity"><div class="section-title"><h2>Recent notifications</h2><button id="clear-history" type="button" class="secondary" disabled>Clear</button></div><p class="error-banner" id="last-error" role="status" hidden></p><p class="feedback" id="history-feedback" role="status"></p><ol id="history"><li class="empty">No notifications yet.</li></ol></section>
-  <footer><span id="version">snapnotify</span><span id="mqtt"></span></footer>
+    <section class="card activity">
+      <div class="section-title"><h2>Recent notifications</h2><button id="clear-history" type="button" class="secondary" disabled>Clear</button></div>
+      <p class="error-banner" id="last-error" role="status" hidden></p>
+      <div class="filter-label"><label for="history-filter">Show</label><select id="history-filter"><option value="">All results</option><option value="failed">Failed only</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option><option value="expired">Expired</option></select></div>
+      <p class="feedback" id="history-feedback" role="status"></p>
+      <ol id="history"><li class="empty">Loading history…</li></ol>
+    </section>
+  </div>
+  <footer><span id="version">snapnotify</span></footer>
 </main>
-</body></html>
+</body>
+</html>

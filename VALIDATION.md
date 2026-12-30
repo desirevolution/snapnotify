@@ -1,3 +1,18 @@
+# Validation of R5
+
+Baseline: R4. Tested locally on Linux amd64 with Go 1.27.5.
+
+- `go vet ./...`, `go test -race -count=1 -cover ./...`: passed (63 top-level tests, 82.2% statement coverage).
+- CGO-free builds for Linux amd64 and arm64: passed. Native amd64 version command passed.
+- No changes to Go source or module dependencies.
+- JavaScript syntax check and expanded JSDOM UI smoke test passed, including a failed configuration request followed by recovery, offline/reconnect handling, stale status after cancellation, searching and filtering, pending trigger protection during re-rendering, and sound refresh failure/recovery.
+- Playwright/Chromium browser smoke test with mocked API responses passed at 1200, 390 and 320 px viewport widths, including light/dark themes, no horizontal overflow, filters, options, tabs and queue/playback controls. Visually inspected responsive screenshots with long sound names and failed history entries.
+- No frontend runtime dependencies or build step added. JSDOM and Playwright are development-only optional test tools.
+
+Not exercised: actual Snapcast/MPD clients and audible playback, real MQTT broker, native arm64 execution, Docker runtime and GitHub Actions/publishing. Browser tests use an API fixture, not an actual playback server.
+
+## Previous validation (R4)
+
 # Validation of R4
 
 Baseline: R3. Tested locally on Linux amd64 with Go 1.27.5.

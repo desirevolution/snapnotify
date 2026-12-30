@@ -7,6 +7,14 @@ Play audio notifications through Snapcast using a web UI, HTTP or MQTT. Supports
 - Temporary notification volume, with previous client volumes and streams restored afterwards.
 - Single Go binary with an embedded UI. No FFmpeg or audio device required.
 
+## Web UI
+
+The responsive dashboard shows the current notification, its audio duration and optional volume override, queue occupancy and the default notification volume. Stop the active notification or clear waiting jobs from the playback card. The queue display reports the number of admitted waiting jobs and configured capacity; it does not list individual waiting jobs.
+
+Search local sounds by ID or filename, filter configured mappings and discovered files, or refresh the library manually. URL and upload triggers remain available. Playback options apply to subsequent triggers from this page until reset. The history shows result states and dates and can be filtered by outcome. The dashboard automatically reconnects after a service interruption and disables playback-changing actions while the connection is unavailable.
+
+The UI requires no frontend build step or runtime dependencies. Optional development checks: `node --check web/app.js`, `node scripts/ui-smoke.cjs` (requires jsdom), and `node scripts/ui-browser.cjs` (requires Playwright and Chromium). These test dependencies are not needed to run snapnotify.
+
 ## Quick start
 
 1. Copy `config.example.yaml` to `config.yaml` and set the Snapserver addresses.
